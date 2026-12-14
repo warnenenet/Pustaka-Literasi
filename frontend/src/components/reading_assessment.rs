@@ -5,7 +5,7 @@ use strsim::levenshtein;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::JsCast;
 use web_sys::{
-    IdleDeadline, IdleRequestOptions, SpeechRecognition, SpeechRecognitionErrorEvent,
+    IdleDeadline, IdleRequestOptions, SpeechRecognition, SpeechRecognitionError,
     SpeechRecognitionEvent,
 };
 
@@ -84,7 +84,7 @@ pub fn compute_fluency_score(
 struct RecognitionSession {
     recognition: SpeechRecognition,
     _on_result: Closure<dyn FnMut(SpeechRecognitionEvent)>,
-    _on_error: Closure<dyn FnMut(SpeechRecognitionErrorEvent)>,
+    _on_error: Closure<dyn FnMut(SpeechRecognitionError)>,
     _on_end: Closure<dyn FnMut()>,
 }
 
@@ -268,8 +268,8 @@ pub fn ReadingAssessment(
                 },
             );
 
-            let on_error = Closure::<dyn FnMut(SpeechRecognitionErrorEvent)>::new(
-                move |evt: SpeechRecognitionErrorEvent| {
+            let on_error = Closure::<dyn FnMut(SpeechRecognitionError)>::new(
+                move |evt: SpeechRecognitionError| {
                     error_message.set(Some(format!("STT berhenti: {:?}", evt.error())));
                     is_listening.set(false);
                 },
