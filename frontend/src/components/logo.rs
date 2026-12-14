@@ -21,7 +21,7 @@ pub fn PustakaLogo(#[props(default = false)] light_mode: bool) -> Element {
             view_box: "0 0 36 36",
             fill: "none",
             class: "w-7 h-7 shrink-0",
-            aria_hidden: "true",
+            "aria-hidden": "true",
             rect {
                 x: "1.5",
                 y: "1.5",
