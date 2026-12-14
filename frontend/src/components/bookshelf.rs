@@ -43,7 +43,7 @@ pub fn BookshelfView() -> Element {
         loop {
             gloo_timers::future::TimeoutFuture::new(5000).await;
             if !is_manual_hover() {
-                if let Some(Some(ref books)) = books_resource.read().as_ref() {
+                if let Some(Some(books)) = books_resource() {
                     if !books.is_empty() {
                         let next_idx = match auto_showcase_id() {
                             Some(curr_id) => {

@@ -88,6 +88,24 @@ struct RecognitionSession {
     _on_end: Closure<dyn FnMut()>,
 }
 
+fn create_speech_recognition() -> Option<SpeechRecognition> {
+    let win = web_sys::window()?;
+    let ctor_val = js_sys::Reflect::get(&win, &wasm_bindgen::JsValue::from_str("SpeechRecognition"))
+        .ok()
+        .filter(|v| !v.is_undefined() && !v.is_null())
+        .or_else(|| {
+            js_sys::Reflect::get(
+                &win,
+                &wasm_bindgen::JsValue::from_str("webkitSpeechRecognition"),
+            )
+            .ok()
+            .filter(|v| !v.is_undefined() && !v.is_null())
+        })?;
+    let ctor: js_sys::Function = ctor_val.dyn_into().ok()?;
+    let instance = js_sys::Reflect::construct(&ctor, &js_sys::Array::new()).ok()?;
+    instance.dyn_into::<SpeechRecognition>().ok()
+}
+
 #[component]
 pub fn ReadingAssessment(
     reference_text: String,
@@ -171,7 +189,7 @@ pub fn ReadingAssessment(
                 score.set(computed);
             });
 
-            let opts = IdleRequestOptions::new();
+            let mut opts = IdleRequestOptions::new();
             opts.set_timeout(250);
             if let Ok(handle) = win.request_idle_callback_with_options(
                 cb.as_ref().unchecked_ref(),
@@ -197,7 +215,7 @@ pub fn ReadingAssessment(
             }
 
             error_message.set(None);
-            let Ok(recognition) = SpeechRecognition::new() else {
+            let Some(recognition) = create_speech_recognition() else {
                 error_message.set(Some(
                     "Browser tidak mendukung SpeechRecognition bawaan OS.".to_string(),
                 ));
@@ -214,7 +232,7 @@ pub fn ReadingAssessment(
                 }
             }
 
-            let mut schedule_on_result = schedule_fn.clone();
+            let schedule_on_result = schedule_fn.clone();
             let on_result = Closure::<dyn FnMut(SpeechRecognitionEvent)>::new(
                 move |evt: SpeechRecognitionEvent| {
                     if let Some(results) = evt.results() {

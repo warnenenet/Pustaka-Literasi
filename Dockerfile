@@ -15,21 +15,25 @@ RUN rustup target add wasm32-unknown-unknown \
     && cargo install dioxus-cli --locked
 
 COPY Cargo.toml ./
+COPY .cargo ./.cargo
 COPY shared ./shared
 COPY backend ./backend
 COPY frontend ./frontend
 COPY migrations ./migrations
 
 # Compile Frontend Dioxus (WASM + assets) dan normalkan hasil ke /app/dist
-RUN cd /app/frontend && dx build --release && cd /app && \
+RUN cd /app/frontend && dx build --release --platform web && cd /app && \
     mkdir -p /app/dist && \
     if [ -d /app/target/dx/frontend/release/web/public ]; then \
         cp -r /app/target/dx/frontend/release/web/public/* /app/dist/; \
+    elif [ -d /app/target/dx/frontend/release/web ]; then \
+        cp -r /app/target/dx/frontend/release/web/* /app/dist/; \
     elif [ -d /app/frontend/dist ]; then \
         cp -r /app/frontend/dist/* /app/dist/; \
     elif [ -d /app/dist/public ]; then \
         cp -r /app/dist/public/* /app/dist/; \
-    fi
+    fi && \
+    test -f /app/dist/index.html
 
 # Compile Backend Server dengan optimasi ukuran biner [profile.release]
 RUN cargo build --release --bin server

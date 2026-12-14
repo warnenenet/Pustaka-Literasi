@@ -316,10 +316,14 @@ pub fn ReaderView(book_id: Uuid, #[props(default = false)] is_embed: bool) -> El
 
                 while !finished.get() {
                     if session_ref.get() != active_session {
+                        utterance.set_onend(None);
+                        utterance.set_onerror(None);
                         return;
                     }
                     TimeoutFuture::new(40).await;
                 }
+                utterance.set_onend(None);
+                utterance.set_onerror(None);
 
                 if chunk.pause_ms > 0 {
                     TimeoutFuture::new(chunk.pause_ms).await;

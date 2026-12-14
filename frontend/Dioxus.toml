@@ -1,0 +1,6 @@
+[application]
+name = "frontend"
+default_platform = "web"
+
+[web.app]
+title = "Pustaka Literasi — Sistem Perpustakaan Digital & Fisik"
