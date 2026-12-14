@@ -76,8 +76,9 @@ pub fn ReaderView(book_id: Uuid, #[props(default = false)] is_embed: bool) -> El
     let mut tts_volume = use_signal(|| 1.0_f32);
     let mut show_tts_settings = use_signal(|| false);
     let mut show_stt_panel = use_signal(|| false);
-    let mut status_message = use_signal(|| "Menyiapkan pembaca Pdfium WASM...".to_string());
+    let mut status_message = use_signal(|| "Menyiapkan pembaca...".to_string());
     let mut is_rendering = use_signal(|| true);
+    let mut use_canvas_pdfium = use_signal(|| false);
 
     // Token sesi TTS native untuk membatalkan antrean kalimat saat Stop, ganti halaman, atau unmount
     let tts_session_id = use_hook(|| Rc::new(Cell::new(0_u64)));
@@ -101,6 +102,9 @@ pub fn ReaderView(book_id: Uuid, #[props(default = false)] is_embed: bool) -> El
         let maybe_book = book_res.read().as_ref().and_then(|b| b.clone());
         async move {
             let book = maybe_book?;
+            if book.pdf_url.trim().is_empty() {
+                return None;
+            }
             let resp = Request::get(&book.pdf_url).send().await.ok()?;
             if !resp.ok() {
                 return None;
@@ -109,49 +113,80 @@ pub fn ReaderView(book_id: Uuid, #[props(default = false)] is_embed: bool) -> El
         }
     });
 
-    // Render halaman aktif dari cache byte PDF di memori tanpa request ulang ke server
+    // Render halaman aktif dari cache byte PDF di memori atau fallback pembaca bawaan
     use_effect(move || {
         let page_index = active_page();
+        let book_state = book_res.read().clone();
         let bytes_state = pdf_bytes_res.read().clone();
+
+        let book = match book_state {
+            Some(Some(b)) => b,
+            Some(None) => {
+                status_message.set("Buku tidak ditemukan.".to_string());
+                is_rendering.set(false);
+                return;
+            }
+            None => return,
+        };
+
+        #[cfg(target_arch = "wasm32")]
+        let has_pdfium_module = web_sys::window()
+            .and_then(|win| {
+                js_sys::Reflect::get(&win, &wasm_bindgen::JsValue::from_str("PDFiumModule")).ok()
+            })
+            .map(|v| !v.is_undefined() && !v.is_null())
+            .unwrap_or(false);
+
+        #[cfg(not(target_arch = "wasm32"))]
+        let has_pdfium_module = false;
+
+        if !has_pdfium_module {
+            if *use_canvas_pdfium.peek() {
+                use_canvas_pdfium.set(false);
+            }
+            let fallback_text = format!(
+                "{}. Ditulis oleh {}. {}",
+                book.title, book.author, book.synopsis
+            );
+            if *extracted_text.peek() != fallback_text {
+                extracted_text.set(fallback_text);
+            }
+            let book_pages = (book.total_pages.max(1) as u16).max(1);
+            if *total_pages.peek() != book_pages {
+                total_pages.set(book_pages);
+            }
+            status_message.set("Siap dibaca".to_string());
+            is_rendering.set(false);
+            return;
+        }
+
         match bytes_state {
             None => {
                 is_rendering.set(true);
             }
             Some(None) => {
-                status_message.set("Gagal mengambil berkas PDF dari server.".to_string());
+                use_canvas_pdfium.set(false);
+                let fallback_text = format!(
+                    "{}. Ditulis oleh {}. {}",
+                    book.title, book.author, book.synopsis
+                );
+                if *extracted_text.peek() != fallback_text {
+                    extracted_text.set(fallback_text);
+                }
+                status_message.set("Menampilkan ringkasan bacaan".to_string());
                 is_rendering.set(false);
             }
             Some(Some(bytes)) => {
+                use_canvas_pdfium.set(true);
                 is_rendering.set(true);
 
                 #[cfg(target_arch = "wasm32")]
-                let pdfium = {
-                    let has_pdfium_module = web_sys::window()
-                        .and_then(|win| {
-                            js_sys::Reflect::get(
-                                &win,
-                                &wasm_bindgen::JsValue::from_str("PDFiumModule"),
-                            )
-                            .ok()
-                        })
-                        .map(|v| !v.is_undefined() && !v.is_null())
-                        .unwrap_or(false);
-
-                    if !has_pdfium_module {
-                        status_message.set(
-                            "Modul Pdfium WASM belum dimuat di browser.".to_string(),
-                        );
-                        is_rendering.set(false);
-                        return;
-                    }
-                    Pdfium::default()
-                };
+                let pdfium = Pdfium::default();
 
                 #[cfg(not(target_arch = "wasm32"))]
                 let pdfium = {
                     let Ok(bindings) = Pdfium::bind_to_system_library() else {
-                        status_message
-                            .set("Modul Pdfium belum tersedia di sistem.".to_string());
+                        use_canvas_pdfium.set(false);
                         is_rendering.set(false);
                         return;
                     };
@@ -475,18 +510,58 @@ pub fn ReaderView(book_id: Uuid, #[props(default = false)] is_embed: bool) -> El
                 }
             }
 
-            // Main Stretch Full-Width Viewport Area: Mobile/Tablet scroll vertikal penuh, Desktop max-h-full
+            // Main Stretch Full-Width Viewport Area: Pdfium Canvas atau Pembaca Bawaan Browser
             main {
                 class: if is_embed {
                     "flex-1 w-full min-h-full flex items-start lg:items-center justify-center px-0 sm:px-1 lg:px-3 pt-0 lg:pt-3 pb-24 lg:pb-3 relative"
                 } else {
-                    "flex-1 w-full min-h-full flex items-start lg:items-center justify-center px-0 sm:px-1 lg:px-3 pt-16 lg:pt-3 pb-24 lg:pb-3 relative"
+                    "flex-1 w-full min-h-full flex items-start lg:items-center justify-center px-3 sm:px-6 pt-16 lg:pt-16 pb-24 relative"
                 },
-                canvas {
-                    id: "pdfium-canvas",
-                    class: "w-full h-auto object-fill lg:w-auto lg:max-w-full lg:max-h-full bg-stone-800 shadow-2xl cursor-grab active:cursor-grabbing",
-                    width: "1200",
-                    height: "1600",
+                if use_canvas_pdfium() {
+                    canvas {
+                        id: "pdfium-canvas",
+                        class: "w-full h-auto object-fill lg:w-auto lg:max-w-full lg:max-h-full bg-stone-800 shadow-2xl cursor-grab active:cursor-grabbing",
+                        width: "1200",
+                        height: "1600",
+                    }
+                } else if let Some(Some(book)) = &*book_res.read() {
+                    if !book.pdf_url.trim().is_empty() {
+                        div { class: "w-full max-w-5xl space-y-3",
+                            iframe {
+                                src: "{book.pdf_url}",
+                                title: "{book.title}",
+                                class: "w-full h-[76dvh] rounded-2xl bg-white shadow-2xl border border-white/15",
+                            }
+                            div { class: "flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-xl bg-stone-900/80 border border-white/10 text-xs text-stone-300",
+                                span { "{book.title} — {book.author}" }
+                                a {
+                                    href: "{book.pdf_url}",
+                                    target: "_blank",
+                                    rel: "noopener noreferrer",
+                                    class: "font-semibold text-amber-300 hover:text-amber-200 underline",
+                                    "Buka PDF di Tab Baru"
+                                }
+                            }
+                        }
+                    } else {
+                        article { class: "w-full max-w-2xl bg-[#FAF5E8] text-stone-900 rounded-2xl shadow-2xl border border-amber-200/40 p-6 sm:p-10 space-y-5",
+                            div { class: "flex items-center justify-between text-xs font-mono text-[#8C4A19] border-b border-stone-300/70 pb-3",
+                                span { class: "font-semibold uppercase", "{book.genre}" }
+                                span { "{book.published_year} • {book.total_pages} hlm" }
+                            }
+                            div { class: "space-y-1.5",
+                                h1 { class: "font-serif text-2xl sm:text-3xl font-bold text-stone-900", "{book.title}" }
+                                p { class: "text-sm font-medium text-stone-600", "Oleh {book.author}" }
+                            }
+                            p { class: "text-sm leading-relaxed text-stone-800 whitespace-pre-line",
+                                if book.synopsis.trim().is_empty() {
+                                    "Belum ada sinopsis atau berkas PDF yang ditautkan pada buku ini."
+                                } else {
+                                    "{book.synopsis}"
+                                }
+                            }
+                        }
+                    }
                 }
 
                 if is_rendering() {

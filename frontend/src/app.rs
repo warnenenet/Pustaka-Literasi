@@ -23,9 +23,15 @@ pub enum Route {
     Admin {},
 }
 
+static TAILWIND_CSS: Asset = asset!("/assets/tailwind.css");
+
 #[component]
 pub fn App() -> Element {
     rsx! {
+        document::Stylesheet {
+            href: "https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=JetBrains+Mono:wght@400;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+        }
+        document::Stylesheet { href: TAILWIND_CSS }
         div { class: "min-h-screen bg-[#F6F5F1] text-slate-900 font-sans",
             Router::<Route> {}
         }

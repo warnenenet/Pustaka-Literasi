@@ -91,3 +91,41 @@ pub struct LmsSyncUsersResponse {
     pub synced_count: usize,
     pub institution_code: String,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LibraryUser {
+    pub id: Uuid,
+    pub full_name: String,
+    pub email: String,
+    pub role: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateUserRequest {
+    pub full_name: String,
+    pub email: String,
+    pub role: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateDigitalBookRequest {
+    pub title: String,
+    pub author: String,
+    pub genre: String,
+    pub isbn: Option<String>,
+    pub synopsis: Option<String>,
+    pub cover_url: Option<String>,
+    pub pdf_url: Option<String>,
+    pub total_pages: Option<i32>,
+    pub published_year: Option<i32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreatePhysicalBookRequest {
+    pub title: String,
+    pub author: String,
+    pub genre: String,
+    pub isbn: String,
+    pub shelf_code: String,
+    pub total_copies: i32,
+}

@@ -33,7 +33,7 @@ RUN cd /app/frontend && dx build --release --platform web --verbose && cd /app &
     elif [ -d /app/dist/public ]; then \
         cp -r /app/dist/public/* /app/dist/; \
     fi && \
-    test -f /app/dist/index.html
+    test -f /app/dist/index.html && grep -q "\.css" /app/dist/index.html
 
 # Compile Backend Server dengan optimasi ukuran biner [profile.release] lalu strip biner ELF
 RUN cargo build --release --bin server && strip /app/target/release/server

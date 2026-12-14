@@ -5,7 +5,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post},
     Json, Router,
 };
 use chrono::{Duration, NaiveDate, Utc};
@@ -21,7 +21,8 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use shared::{
-    CreateLoanRequest, CreateReservationRequest, DigitalBook, LmsSyncUsersRequest,
+    CreateDigitalBookRequest, CreateLoanRequest, CreatePhysicalBookRequest,
+    CreateReservationRequest, CreateUserRequest, DigitalBook, LibraryUser, LmsSyncUsersRequest,
     LmsSyncUsersResponse, LoanRecord, PhysicalBook, ReservationRecord,
 };
 use sqlx::{postgres::PgPoolOptions, Row};
@@ -35,6 +36,7 @@ use uuid::Uuid;
 #[derive(Debug, Deserialize)]
 struct BookFilterQuery {
     genre: Option<String>,
+    q: Option<String>,
     sort: Option<String>,
     page: Option<i64>,
     per_page: Option<i64>,
@@ -143,6 +145,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     let admin_routes = Router::new()
+        .route("/books", post(create_digital_book))
+        .route("/books/:id", delete(delete_digital_book))
         .route("/scrape", post(admin_scrape_metadata))
         .route("/reset-system", post(reset_system_handler))
         .route_layer(middleware::from_fn_with_state(
@@ -163,9 +167,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/auth/status", get(auth_status))
         .route("/api/auth/setup", post(auth_setup))
         .route("/api/auth/login", post(auth_login))
+        .route("/api/users", get(list_users).post(create_user))
         .route("/api/books/digital", get(list_digital_books))
         .route("/api/books/digital/:id", get(get_digital_book))
-        .route("/api/books/physical", get(list_physical_books))
+        .route(
+            "/api/books/physical",
+            get(list_physical_books).post(create_physical_book),
+        )
         .route("/api/loans", get(list_loans).post(create_loan))
         .route("/api/loans/:id/return", post(return_loan))
         .route(
@@ -244,13 +252,19 @@ async fn list_digital_books(
         "SELECT id, title, author, genre, isbn, synopsis, cover_url, COALESCE(pdf_url, '') AS pdf_url, total_pages, published_year, created_at
          FROM books_digital
          WHERE ($1::text IS NULL OR genre = $1)
-         {} LIMIT $2 OFFSET $3",
+           AND ($2::text IS NULL OR title ILIKE '%' || $2 || '%' OR author ILIKE '%' || $2 || '%')
+         {} LIMIT $3 OFFSET $4",
         order_clause
     );
 
     let genre_filter = params.genre.filter(|g| !g.is_empty() && g != "Semua");
+    let query_filter = params
+        .q
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     let rows = sqlx::query(&sql)
         .bind(genre_filter)
+        .bind(query_filter)
         .bind(per_page)
         .bind(offset)
         .fetch_all(&state.pool)
@@ -330,6 +344,211 @@ async fn list_physical_books(
                 available_copies: r.get("available_copies"),
             })
             .collect(),
+    ))
+}
+
+async fn create_digital_book(
+    State(state): State<Arc<AdminAppState>>,
+    Json(payload): Json<CreateDigitalBookRequest>,
+) -> Result<(StatusCode, Json<DigitalBook>), (StatusCode, Json<serde_json::Value>)> {
+    let title = payload.title.trim().to_string();
+    let author = payload.author.trim().to_string();
+    let genre = if payload.genre.trim().is_empty() {
+        "Referensi".to_string()
+    } else {
+        payload.genre.trim().to_string()
+    };
+    if title.is_empty() || author.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "Judul dan penulis buku wajib diisi." })),
+        ));
+    }
+    let pdf_url = payload
+        .pdf_url
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let cover_url = payload
+        .cover_url
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let synopsis = payload.synopsis.unwrap_or_default().trim().to_string();
+    let total_pages = payload.total_pages.unwrap_or(1).max(1);
+    let published_year = payload.published_year.unwrap_or(2025).clamp(1900, 2100);
+
+    let row = sqlx::query(
+        "INSERT INTO books_digital (title, author, genre, isbn, synopsis, cover_url, pdf_url, total_pages, published_year)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         RETURNING id, title, author, genre, isbn, synopsis, cover_url, COALESCE(pdf_url, '') AS pdf_url, total_pages, published_year, created_at",
+    )
+    .bind(&title)
+    .bind(&author)
+    .bind(&genre)
+    .bind(payload.isbn.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()))
+    .bind(&synopsis)
+    .bind(cover_url)
+    .bind(pdf_url)
+    .bind(total_pages)
+    .bind(published_year)
+    .fetch_one(&state.pool)
+    .await
+    .map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": "Gagal menambahkan buku digital ke basis data." })),
+        )
+    })?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(DigitalBook {
+            id: row.get("id"),
+            title: row.get("title"),
+            author: row.get("author"),
+            genre: row.get("genre"),
+            isbn: row.get("isbn"),
+            synopsis: row.get("synopsis"),
+            cover_url: row.get("cover_url"),
+            pdf_url: row.get("pdf_url"),
+            total_pages: row.get("total_pages"),
+            published_year: row.get("published_year"),
+            created_at: row.get("created_at"),
+        }),
+    ))
+}
+
+async fn delete_digital_book(
+    State(state): State<Arc<AdminAppState>>,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, StatusCode> {
+    let result = sqlx::query("DELETE FROM books_digital WHERE id = $1")
+        .bind(id)
+        .execute(&state.pool)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    if result.rows_affected() == 0 {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn create_physical_book(
+    State(state): State<Arc<AdminAppState>>,
+    Json(payload): Json<CreatePhysicalBookRequest>,
+) -> Result<(StatusCode, Json<PhysicalBook>), (StatusCode, Json<serde_json::Value>)> {
+    let title = payload.title.trim().to_string();
+    let author = payload.author.trim().to_string();
+    let isbn = payload.isbn.trim().to_string();
+    let shelf_code = payload.shelf_code.trim().to_string();
+    let genre = if payload.genre.trim().is_empty() {
+        "Referensi".to_string()
+    } else {
+        payload.genre.trim().to_string()
+    };
+    if title.is_empty() || author.is_empty() || isbn.is_empty() || shelf_code.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "Judul, penulis, ISBN, dan kode rak wajib diisi." })),
+        ));
+    }
+    let copies = payload.total_copies.max(1);
+    let r = sqlx::query(
+        "INSERT INTO books_physical (title, author, genre, isbn, shelf_code, total_copies, available_copies)
+         VALUES ($1, $2, $3, $4, $5, $6, $6)
+         RETURNING id, title, author, genre, isbn, shelf_code, total_copies, available_copies",
+    )
+    .bind(&title)
+    .bind(&author)
+    .bind(&genre)
+    .bind(&isbn)
+    .bind(&shelf_code)
+    .bind(copies)
+    .fetch_one(&state.pool)
+    .await
+    .map_err(|_| {
+        (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "error": "ISBN buku fisik sudah terdaftar." })),
+        )
+    })?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(PhysicalBook {
+            id: r.get("id"),
+            title: r.get("title"),
+            author: r.get("author"),
+            genre: r.get("genre"),
+            isbn: r.get("isbn"),
+            shelf_code: r.get("shelf_code"),
+            total_copies: r.get("total_copies"),
+            available_copies: r.get("available_copies"),
+        }),
+    ))
+}
+
+async fn list_users(State(state): State<Arc<AdminAppState>>) -> Result<Json<Vec<LibraryUser>>, StatusCode> {
+    let rows = sqlx::query(
+        "SELECT id, full_name, email, role FROM users WHERE is_active = TRUE ORDER BY full_name ASC",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    Ok(Json(
+        rows.into_iter()
+            .map(|r| LibraryUser {
+                id: r.get("id"),
+                full_name: r.get("full_name"),
+                email: r.get("email"),
+                role: r.get("role"),
+            })
+            .collect(),
+    ))
+}
+
+async fn create_user(
+    State(state): State<Arc<AdminAppState>>,
+    Json(payload): Json<CreateUserRequest>,
+) -> Result<(StatusCode, Json<LibraryUser>), (StatusCode, Json<serde_json::Value>)> {
+    let full_name = payload.full_name.trim().to_string();
+    let email = payload.email.trim().to_lowercase();
+    let role = match payload.role.as_deref() {
+        Some("librarian") => "librarian",
+        _ => "member",
+    };
+    if full_name.is_empty() || email.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "Nama lengkap dan email anggota wajib diisi." })),
+        ));
+    }
+
+    let r = sqlx::query(
+        "INSERT INTO users (full_name, email, role) VALUES ($1, $2, $3)
+         RETURNING id, full_name, email, role",
+    )
+    .bind(&full_name)
+    .bind(&email)
+    .bind(role)
+    .fetch_one(&state.pool)
+    .await
+    .map_err(|_| {
+        (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "error": "Email anggota sudah terdaftar." })),
+        )
+    })?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(LibraryUser {
+            id: r.get("id"),
+            full_name: r.get("full_name"),
+            email: r.get("email"),
+            role: r.get("role"),
+        }),
     ))
 }
 
