@@ -135,7 +135,7 @@ pub fn ReadingAssessment(
         }
     };
 
-    let stop_recognition = {
+    let mut stop_recognition = {
         let holder = session_holder.clone();
         let cleanup_idle_fn = cleanup_idle.clone();
         move || {
@@ -184,12 +184,13 @@ pub fn ReadingAssessment(
             let elapsed = if started > 0.0 { (now - started).max(0.0) } else { 0.0 };
             let ref_for_idle = ref_copy.clone();
 
+            let spoken_for_idle = spoken.clone();
             let cb = Closure::<dyn FnMut(IdleDeadline)>::new(move |_deadline: IdleDeadline| {
-                let computed = compute_fluency_score(&ref_for_idle, &spoken, elapsed);
+                let computed = compute_fluency_score(&ref_for_idle, &spoken_for_idle, elapsed);
                 score.set(computed);
             });
 
-            let mut opts = IdleRequestOptions::new();
+            let opts = IdleRequestOptions::new();
             opts.set_timeout(250);
             if let Ok(handle) = win.request_idle_callback_with_options(
                 cb.as_ref().unchecked_ref(),
@@ -205,7 +206,7 @@ pub fn ReadingAssessment(
 
     let toggle_stt = {
         let holder = session_holder.clone();
-        let stop_fn = stop_recognition.clone();
+        let mut stop_fn = stop_recognition.clone();
         let schedule_fn = schedule_idle_scoring.clone();
         let stt_lang = lang.clone();
         move |_| {
@@ -232,7 +233,7 @@ pub fn ReadingAssessment(
                 }
             }
 
-            let schedule_on_result = schedule_fn.clone();
+            let mut schedule_on_result = schedule_fn.clone();
             let on_result = Closure::<dyn FnMut(SpeechRecognitionEvent)>::new(
                 move |evt: SpeechRecognitionEvent| {
                     if let Some(results) = evt.results() {

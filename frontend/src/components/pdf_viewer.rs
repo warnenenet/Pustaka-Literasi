@@ -192,7 +192,7 @@ pub fn ReaderView(book_id: Uuid, #[props(default = false)] is_embed: bool) -> El
                                                             height,
                                                         )
                                                     {
-                                                        let _ = ctx.put_image_data(&img, 0.0, 0.0);
+                                                        let _ = ctx.put_image_data(&img, 0, 0);
                                                         status_message
                                                             .set("Halaman siap dibaca".to_string());
                                                     }
