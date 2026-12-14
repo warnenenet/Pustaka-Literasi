@@ -38,28 +38,34 @@ RUN cd /app/frontend && dx build --release --platform web --verbose && cd /app &
 # Compile Backend Server dengan optimasi ukuran biner [profile.release] lalu strip biner ELF
 RUN cargo build --release --bin server && strip /app/target/release/server
 
-# Stage 2: Minimal Production Runtime
+# Stage 2: Minimal All-in-One Production Runtime (Axum + Dioxus WASM + PostgreSQL)
 FROM debian:bookworm-slim AS runtime
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libssl3 \
     ca-certificates \
+    postgresql \
     && rm -rf /var/lib/apt/lists/* \
-    && useradd -r -u 10001 -m -s /usr/sbin/nologin pustaka
+    && useradd -r -u 10001 -m -s /usr/sbin/nologin pustaka \
+    && mkdir -p /var/lib/postgresql/data /var/run/postgresql \
+    && chown -R postgres:postgres /var/lib/postgresql /var/run/postgresql
 
 WORKDIR /app
 
 COPY --from=builder /app/target/release/server /usr/local/bin/server
 COPY --from=builder /app/dist /app/dist
 COPY --from=builder /app/migrations /app/migrations
+COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
-RUN chown -R pustaka:pustaka /app
+RUN chown -R pustaka:pustaka /app \
+    && chmod +x /usr/local/bin/docker-entrypoint.sh
 
-USER pustaka
+VOLUME ["/var/lib/postgresql/data"]
 
 ENV PORT=8080
 ENV RUST_LOG=info
+ENV PGDATA=/var/lib/postgresql/data
 
 EXPOSE 8080
 
-CMD ["/usr/local/bin/server"]
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]

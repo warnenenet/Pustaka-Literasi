@@ -58,13 +58,64 @@ fn generate_ephemeral_jwt_secret() -> String {
     hex::encode(bytes)
 }
 
+fn resolve_database_url() -> Option<String> {
+    if let Ok(url) = std::env::var("DATABASE_URL") {
+        let trimmed = url.trim().to_string();
+        if !trimmed.is_empty() {
+            return Some(trimmed);
+        }
+    }
+
+    let host = std::env::var("POSTGRES_HOST")
+        .or_else(|_| std::env::var("PGHOST"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())?;
+
+    let user = std::env::var("POSTGRES_USER")
+        .or_else(|_| std::env::var("PGUSER"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "pustaka".to_string());
+
+    let password = std::env::var("POSTGRES_PASSWORD")
+        .or_else(|_| std::env::var("PGPASSWORD"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())?;
+
+    let port = std::env::var("POSTGRES_PORT")
+        .or_else(|_| std::env::var("PGPORT"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "5432".to_string());
+
+    let db = std::env::var("POSTGRES_DB")
+        .or_else(|_| std::env::var("PGDATABASE"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "pustaka_db".to_string());
+
+    Some(format!(
+        "postgres://{}:{}@{}:{}/{}",
+        user, password, host, port, db
+    ))
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     dotenvy::dotenv().ok();
     tracing_subscriber::fmt::init();
 
-    let database_url = std::env::var("DATABASE_URL")
-        .expect("DATABASE_URL environment variable wajib diset untuk menjalankan server");
+    let Some(database_url) = resolve_database_url() else {
+        tracing::error!(
+            "DATABASE_URL belum diset. Jalankan lewat `docker compose up -d --build` (sudah termasuk container PostgreSQL) atau set env `DATABASE_URL=postgres://user:pass@host:5432/db`."
+        );
+        return Err("DATABASE_URL wajib diset sebelum menjalankan server".into());
+    };
 
     let jwt_secret = std::env::var("JWT_SECRET")
         .ok()
