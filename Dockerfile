@@ -35,8 +35,8 @@ RUN cd /app/frontend && dx build --release --platform web --verbose && cd /app &
     fi && \
     test -f /app/dist/index.html
 
-# Compile Backend Server dengan optimasi ukuran biner [profile.release]
-RUN cargo build --release --bin server
+# Compile Backend Server dengan optimasi ukuran biner [profile.release] lalu strip biner ELF
+RUN cargo build --release --bin server && strip /app/target/release/server
 
 # Stage 2: Minimal Production Runtime
 FROM debian:bookworm-slim AS runtime

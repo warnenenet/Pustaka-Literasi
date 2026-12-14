@@ -10,6 +10,7 @@ struct ResetSystemPayload {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[allow(dead_code)]
 struct ResetSystemResult {
     ok: bool,
     message: String,
@@ -22,6 +23,7 @@ struct LoginResponse {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[allow(dead_code)]
 struct AdminUserInfo {
     username: String,
     full_name: String,

@@ -223,7 +223,7 @@ pub fn ReadingAssessment(
                 return;
             };
 
-            recognition.set_continuous(true);
+            let _ = recognition.set_continuous(true);
             recognition.set_interim_results(true);
             recognition.set_lang(&stt_lang);
 
