@@ -1,0 +1,49 @@
+services:
+  db:
+    image: postgres:15-alpine
+    container_name: pustaka_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-pustaka}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD harus diset di file .env}
+      POSTGRES_DB: ${POSTGRES_DB:-pustaka_db}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-pustaka} -d ${POSTGRES_DB:-pustaka_db}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+    networks:
+      - pustaka_internal
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: pustaka_app
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "${PORT:-8080}:8080"
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgres://${POSTGRES_USER:-pustaka}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-pustaka_db}}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?ADMIN_PASSWORD harus diset di file .env}
+      RUST_LOG: ${RUST_LOG:-info}
+      PORT: ${PORT:-8080}
+    networks:
+      - pustaka_internal
+      - pustaka_edge
+
+volumes:
+  pg_data:
+
+networks:
+  pustaka_internal:
+    internal: true
+  pustaka_edge:
+    driver: bridge

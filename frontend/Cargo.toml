@@ -1,0 +1,47 @@
+[package]
+name = "frontend"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+shared.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+dioxus = { version = "0.7", features = ["web", "router"] }
+trioxus = "0.2"
+pdfium-render = { version = "0.8", features = ["wasm"] }
+strsim = "0.11"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+gloo-net = "0.6"
+gloo-timers = { version = "0.3", features = ["futures"] }
+web-sys = { version = "0.3", features = [
+    "Window",
+    "Document",
+    "Event",
+    "EventTarget",
+    "HtmlElement",
+    "HtmlCanvasElement",
+    "CanvasRenderingContext2d",
+    "ImageData",
+    "KeyboardEvent",
+    "Touch",
+    "TouchEvent",
+    "TouchList",
+    "Performance",
+    "SpeechSynthesis",
+    "SpeechSynthesisUtterance",
+    "SpeechSynthesisVoice",
+    "SpeechSynthesisEvent",
+    "SpeechRecognition",
+    "SpeechRecognitionEvent",
+    "SpeechRecognitionResultList",
+    "SpeechRecognitionResult",
+    "SpeechRecognitionAlternative",
+    "SpeechRecognitionErrorEvent",
+    "IdleDeadline",
+    "IdleRequestOptions",
+] }

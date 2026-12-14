@@ -1,0 +1,189 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-serif: "Fraunces", Georgia, serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+@layer utilities {
+  .wood-shelf-plank {
+    background: linear-gradient(
+      180deg,
+      rgba(243, 212, 165, 0.92) 0%,
+      rgba(211, 164, 102, 0.96) 45%,
+      rgba(176, 124, 62, 0.98) 82%,
+      rgba(138, 92, 41, 0.98) 100%
+    );
+    box-shadow:
+      0 14px 26px -6px rgba(58, 30, 8, 0.42),
+      0 4px 10px -2px rgba(58, 30, 8, 0.25),
+      inset 0 1px 0 rgba(255, 244, 218, 0.65);
+  }
+
+  .wood-shelf-ledge {
+    height: 10px;
+    background: linear-gradient(
+      180deg,
+      rgba(74, 42, 14, 0.34) 0%,
+      rgba(255, 232, 196, 0.24) 38%,
+      rgba(92, 52, 18, 0.22) 100%
+    );
+    box-shadow: 0 10px 18px -6px rgba(45, 24, 8, 0.45);
+  }
+
+  .book-contact-shadow {
+    box-shadow:
+      8px 14px 22px -4px rgba(44, 22, 6, 0.46),
+      2px 4px 8px -1px rgba(44, 22, 6, 0.28);
+  }
+
+  .holo-panel {
+    background: linear-gradient(
+      135deg,
+      rgba(255, 255, 255, 0.88) 0%,
+      rgba(240, 253, 255, 0.82) 55%,
+      rgba(236, 254, 255, 0.86) 100%
+    );
+    backdrop-filter: blur(14px);
+    background-image:
+      linear-gradient(to right, rgba(14, 165, 233, 0.05) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(14, 165, 233, 0.05) 1px, transparent 1px);
+    background-size: 28px 28px;
+  }
+
+  .wood-desk-backdrop {
+    background-color: #5c3a21;
+    background-image:
+      radial-gradient(ellipse at center, rgba(255, 224, 178, 0.14) 0%, rgba(28, 16, 8, 0.62) 100%),
+      repeating-linear-gradient(
+        0deg,
+        rgba(42, 24, 12, 0.28) 0px,
+        rgba(42, 24, 12, 0.05) 2px,
+        transparent 4px,
+        transparent 118px,
+        rgba(24, 12, 5, 0.42) 120px
+      ),
+      linear-gradient(90deg, #6e4526 0%, #835430 35%, #653f22 70%, #784b2a 100%);
+  }
+
+  /* Rich golden-oak full-viewport wood background matching reference aesthetic */
+  .wood-cabinet-wall {
+    background-color: #b88146;
+    background-image:
+      radial-gradient(
+        ellipse 85% 55% at 50% 16%,
+        rgba(255, 236, 200, 0.34) 0%,
+        rgba(218, 168, 108, 0.08) 55%,
+        rgba(94, 52, 18, 0.28) 100%
+      ),
+      repeating-linear-gradient(
+        180deg,
+        rgba(94, 49, 14, 0.14) 0px,
+        rgba(146, 86, 36, 0.04) 2px,
+        transparent 5px,
+        rgba(255, 225, 176, 0.08) 9px,
+        transparent 14px,
+        rgba(104, 56, 18, 0.11) 21px,
+        transparent 27px
+      ),
+      repeating-linear-gradient(
+        180deg,
+        rgba(78, 39, 10, 0.14) 0px,
+        transparent 2px,
+        transparent 168px,
+        rgba(78, 39, 10, 0.18) 170px
+      ),
+      linear-gradient(
+        90deg,
+        #aa7138 0%,
+        #c58b4e 24%,
+        #cf9658 50%,
+        #be8347 76%,
+        #a86e35 100%
+      );
+  }
+
+  /* Frosted wood glass hero spotlight panel */
+  .wood-glass-spotlight {
+    background: linear-gradient(
+      135deg,
+      rgba(255, 248, 236, 0.48) 0%,
+      rgba(244, 224, 194, 0.36) 52%,
+      rgba(232, 205, 166, 0.42) 100%
+    );
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    box-shadow:
+      0 20px 44px -16px rgba(64, 34, 8, 0.35),
+      inset 0 1px 0 rgba(255, 255, 255, 0.65),
+      inset 0 0 0 1px rgba(255, 245, 228, 0.48);
+  }
+
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+  .no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+
+  @keyframes skeletonShimmer {
+    0% {
+      background-position: -200% 0;
+    }
+    100% {
+      background-position: 200% 0;
+    }
+  }
+
+  .skeleton-shimmer {
+    background: linear-gradient(90deg, rgba(255, 244, 226, 0.45) 20%, rgba(255, 250, 240, 0.72) 50%, rgba(255, 244, 226, 0.45) 80%);
+    background-size: 200% 100%;
+    animation: skeletonShimmer 1.4s ease-in-out infinite;
+  }
+
+  @keyframes pageFlutter {
+    0%, 100% {
+      transform: translateZ(1px) rotateY(-92deg);
+    }
+    50% {
+      transform: translateZ(1px) rotateY(-106deg);
+    }
+  }
+
+  .book-open-flutter {
+    animation: pageFlutter 1.8s ease-in-out infinite;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .book-open-flutter {
+      animation: none;
+    }
+  }
+
+  /* Unified Stretch Full-Viewport Reader (100dvh/100vw) */
+  .fluid-reader-stage {
+    width: 100vw;
+    height: 100dvh;
+    overflow-y: auto;
+    overflow-x: hidden;
+    position: relative;
+    touch-action: pan-y;
+  }
+
+  .fluid-reader-canvas {
+    width: 100%;
+    height: auto;
+    object-fit: fill;
+  }
+
+  @media (min-width: 1024px) {
+    .fluid-reader-canvas {
+      width: auto;
+      max-width: 100%;
+      max-height: 100%;
+      height: auto;
+    }
+  }
+}

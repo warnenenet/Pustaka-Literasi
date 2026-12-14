@@ -1,0 +1,27 @@
+[workspace]
+resolver = "2"
+members = [
+    "shared",
+    "backend",
+    "frontend",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+authors = ["Pustaka Terpadu Team"]
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1.10", features = ["v4", "serde", "js"] }
+shared = { path = "shared" }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+

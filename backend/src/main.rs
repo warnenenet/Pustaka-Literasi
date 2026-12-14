@@ -1,0 +1,560 @@
+mod handlers;
+
+use axum::{
+    extract::{Path, Query, Request, State},
+    http::{HeaderMap, StatusCode},
+    middleware::{self, Next},
+    response::{Html, IntoResponse, Response},
+    routing::{get, post},
+    Json, Router,
+};
+use chrono::{Duration, NaiveDate, Utc};
+use handlers::{
+    admin::{
+        auth_login, auth_setup, auth_status, ensure_super_admin_exists, require_admin_middleware,
+        reset_system_handler, AdminAppState,
+    },
+    scraper::admin_scrape_metadata,
+};
+use jsonwebtoken::{decode, DecodingKey, Validation};
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use shared::{
+    CreateLoanRequest, CreateReservationRequest, DigitalBook, LmsSyncUsersRequest,
+    LmsSyncUsersResponse, LoanRecord, PhysicalBook, ReservationRecord,
+};
+use sqlx::{postgres::PgPoolOptions, Row};
+use std::{net::SocketAddr, sync::Arc};
+use tower_http::{
+    cors::{Any, CorsLayer},
+    services::{ServeDir, ServeFile},
+};
+use uuid::Uuid;
+
+#[derive(Debug, Deserialize)]
+struct BookFilterQuery {
+    genre: Option<String>,
+    sort: Option<String>,
+    page: Option<i64>,
+    per_page: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct EmbedQuery {
+    token: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct EmbedClaims {
+    sub: String,
+    book_id: Option<String>,
+    exp: usize,
+}
+
+fn generate_ephemeral_jwt_secret() -> String {
+    let mut bytes = [0u8; 32];
+    rand::thread_rng().fill_bytes(&mut bytes);
+    hex::encode(bytes)
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    dotenvy::dotenv().ok();
+    tracing_subscriber::fmt::init();
+
+    let database_url = std::env::var("DATABASE_URL")
+        .expect("DATABASE_URL environment variable wajib diset untuk menjalankan server");
+
+    let jwt_secret = std::env::var("JWT_SECRET")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(generate_ephemeral_jwt_secret);
+
+    let pool = PgPoolOptions::new()
+        .max_connections(10)
+        .connect(&database_url)
+        .await?;
+
+    sqlx::migrate!("../migrations").run(&pool).await?;
+
+    // Database bersih saat pertama dijalankan (zero dummy data);
+    // Hanya membuat 1 Super Admin dari ADMIN_USERNAME & ADMIN_PASSWORD jika tabel users kosong.
+    ensure_super_admin_exists(&pool).await?;
+
+    let state = Arc::new(AdminAppState {
+        pool,
+        jwt_secret,
+        http_client: reqwest::Client::builder()
+            .user_agent("PustakaTerpaduBot/1.0")
+            .build()?,
+    });
+
+    let admin_routes = Router::new()
+        .route("/scrape", post(admin_scrape_metadata))
+        .route("/reset-system", post(reset_system_handler))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_admin_middleware,
+        ));
+
+    let lms_routes = Router::new()
+        .route("/sync-users", post(lms_sync_users))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_api_key_middleware,
+        ));
+
+    let spa_service = ServeDir::new("dist").not_found_service(ServeFile::new("dist/index.html"));
+
+    let app = Router::new()
+        .route("/api/auth/status", get(auth_status))
+        .route("/api/auth/setup", post(auth_setup))
+        .route("/api/auth/login", post(auth_login))
+        .route("/api/books/digital", get(list_digital_books))
+        .route("/api/books/digital/:id", get(get_digital_book))
+        .route("/api/books/physical", get(list_physical_books))
+        .route("/api/loans", get(list_loans).post(create_loan))
+        .route("/api/loans/:id/return", post(return_loan))
+        .route(
+            "/api/reservations",
+            get(list_reservations).post(create_reservation),
+        )
+        .nest("/api/admin", admin_routes)
+        .nest("/api/v1/lms", lms_routes)
+        .route("/embed/book/:id", get(embed_book_iframe))
+        .fallback_service(spa_service)
+        .layer(
+            CorsLayer::new()
+                .allow_origin(Any)
+                .allow_methods(Any)
+                .allow_headers(Any),
+        )
+        .with_state(state);
+
+    let port: u16 = std::env::var("PORT")
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(8080);
+
+    let addr = SocketAddr::from(([0, 0, 0, 0], port));
+    tracing::info!("Server Production Pustaka Literasi berjalan di http://{}", addr);
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    axum::serve(listener, app).await?;
+
+    Ok(())
+}
+
+async fn require_api_key_middleware(
+    State(state): State<Arc<AdminAppState>>,
+    headers: HeaderMap,
+    request: Request,
+    next: Next,
+) -> Result<Response, StatusCode> {
+    let raw_key = headers
+        .get("X-API-Key")
+        .and_then(|v| v.to_str().ok())
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+
+    let mut hasher = Sha256::new();
+    hasher.update(raw_key.as_bytes());
+    let key_hash = hex::encode(hasher.finalize());
+
+    let valid = sqlx::query(
+        "UPDATE api_keys SET last_used_at = NOW() WHERE key_hash = $1 AND is_revoked = FALSE RETURNING id",
+    )
+    .bind(&key_hash)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    if valid.is_none() {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+
+    Ok(next.run(request).await)
+}
+
+async fn list_digital_books(
+    State(state): State<Arc<AdminAppState>>,
+    Query(params): Query<BookFilterQuery>,
+) -> Result<Json<Vec<DigitalBook>>, StatusCode> {
+    let page = params.page.unwrap_or(1).max(1);
+    let per_page = params.per_page.unwrap_or(12).clamp(1, 50);
+    let offset = (page - 1) * per_page;
+
+    let order_clause = match params.sort.as_deref() {
+        Some("za") => "ORDER BY title DESC",
+        _ => "ORDER BY title ASC",
+    };
+
+    let sql = format!(
+        "SELECT id, title, author, genre, isbn, synopsis, cover_url, COALESCE(pdf_url, '') AS pdf_url, total_pages, published_year, created_at
+         FROM books_digital
+         WHERE ($1::text IS NULL OR genre = $1)
+         {} LIMIT $2 OFFSET $3",
+        order_clause
+    );
+
+    let genre_filter = params.genre.filter(|g| !g.is_empty() && g != "Semua");
+    let rows = sqlx::query(&sql)
+        .bind(genre_filter)
+        .bind(per_page)
+        .bind(offset)
+        .fetch_all(&state.pool)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    let books = rows
+        .into_iter()
+        .map(|row| DigitalBook {
+            id: row.get("id"),
+            title: row.get("title"),
+            author: row.get("author"),
+            genre: row.get("genre"),
+            isbn: row.get("isbn"),
+            synopsis: row.get("synopsis"),
+            cover_url: row.get("cover_url"),
+            pdf_url: row.get("pdf_url"),
+            total_pages: row.get("total_pages"),
+            published_year: row.get("published_year"),
+            created_at: row.get("created_at"),
+        })
+        .collect();
+
+    Ok(Json(books))
+}
+
+async fn get_digital_book(
+    State(state): State<Arc<AdminAppState>>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<DigitalBook>, StatusCode> {
+    let row = sqlx::query(
+        "SELECT id, title, author, genre, isbn, synopsis, cover_url, COALESCE(pdf_url, '') AS pdf_url, total_pages, published_year, created_at
+         FROM books_digital WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .ok_or(StatusCode::NOT_FOUND)?;
+
+    Ok(Json(DigitalBook {
+        id: row.get("id"),
+        title: row.get("title"),
+        author: row.get("author"),
+        genre: row.get("genre"),
+        isbn: row.get("isbn"),
+        synopsis: row.get("synopsis"),
+        cover_url: row.get("cover_url"),
+        pdf_url: row.get("pdf_url"),
+        total_pages: row.get("total_pages"),
+        published_year: row.get("published_year"),
+        created_at: row.get("created_at"),
+    }))
+}
+
+async fn list_physical_books(
+    State(state): State<Arc<AdminAppState>>,
+) -> Result<Json<Vec<PhysicalBook>>, StatusCode> {
+    let rows = sqlx::query(
+        "SELECT id, title, author, genre, isbn, shelf_code, total_copies, available_copies
+         FROM books_physical ORDER BY title ASC",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    Ok(Json(
+        rows.into_iter()
+            .map(|r| PhysicalBook {
+                id: r.get("id"),
+                title: r.get("title"),
+                author: r.get("author"),
+                genre: r.get("genre"),
+                isbn: r.get("isbn"),
+                shelf_code: r.get("shelf_code"),
+                total_copies: r.get("total_copies"),
+                available_copies: r.get("available_copies"),
+            })
+            .collect(),
+    ))
+}
+
+async fn list_loans(State(state): State<Arc<AdminAppState>>) -> Result<Json<Vec<LoanRecord>>, StatusCode> {
+    let today = Utc::now().date_naive();
+    let rows = sqlx::query(
+        "SELECT l.id, l.user_id, u.full_name AS user_name, l.book_physical_id, bp.title AS book_title,
+                l.borrowed_at, l.due_date, l.returned_at, l.status
+         FROM loans l
+         JOIN users u ON u.id = l.user_id
+         JOIN books_physical bp ON bp.id = l.book_physical_id
+         ORDER BY l.borrowed_at DESC",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    let loans = rows
+        .into_iter()
+        .map(|r| {
+            let due_date: NaiveDate = r.get("due_date");
+            let returned_at: Option<NaiveDate> = r.get("returned_at");
+            let status: String = r.get("status");
+
+            let computed_status = if returned_at.is_none() && today > due_date {
+                "overdue".to_string()
+            } else {
+                status
+            };
+
+            LoanRecord {
+                id: r.get("id"),
+                user_id: r.get("user_id"),
+                user_name: r.get("user_name"),
+                book_physical_id: r.get("book_physical_id"),
+                book_title: r.get("book_title"),
+                borrowed_at: r.get("borrowed_at"),
+                due_date,
+                returned_at,
+                status: computed_status,
+            }
+        })
+        .collect();
+
+    Ok(Json(loans))
+}
+
+async fn create_loan(
+    State(state): State<Arc<AdminAppState>>,
+    Json(payload): Json<CreateLoanRequest>,
+) -> Result<(StatusCode, Json<serde_json::Value>), StatusCode> {
+    let mut tx = state
+        .pool
+        .begin()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    let updated = sqlx::query(
+        "UPDATE books_physical SET available_copies = available_copies - 1
+         WHERE id = $1 AND available_copies > 0 RETURNING id",
+    )
+    .bind(payload.book_physical_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    if updated.is_none() {
+        return Err(StatusCode::CONFLICT);
+    }
+
+    let due_date = Utc::now().date_naive() + Duration::days(payload.duration_days.clamp(1, 30));
+    let loan_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO loans (user_id, book_physical_id, due_date, status)
+         VALUES ($1, $2, $3, 'active') RETURNING id",
+    )
+    .bind(payload.user_id)
+    .bind(payload.book_physical_id)
+    .bind(due_date)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    tx.commit()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::json!({ "id": loan_id, "due_date": due_date })),
+    ))
+}
+
+async fn return_loan(
+    State(state): State<Arc<AdminAppState>>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let mut tx = state
+        .pool
+        .begin()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    let row = sqlx::query(
+        "SELECT book_physical_id, due_date, returned_at FROM loans WHERE id = $1 FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .ok_or(StatusCode::NOT_FOUND)?;
+
+    let already_returned: Option<NaiveDate> = row.get("returned_at");
+    if already_returned.is_some() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+
+    let book_physical_id: Uuid = row.get("book_physical_id");
+    let today = Utc::now().date_naive();
+
+    sqlx::query("UPDATE loans SET returned_at = $1, status = 'returned' WHERE id = $2")
+        .bind(today)
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    sqlx::query(
+        "UPDATE books_physical SET available_copies = available_copies + 1 WHERE id = $1",
+    )
+    .bind(book_physical_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    tx.commit()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    Ok(Json(serde_json::json!({
+        "id": id,
+        "returned_at": today
+    })))
+}
+
+async fn list_reservations(
+    State(state): State<Arc<AdminAppState>>,
+) -> Result<Json<Vec<ReservationRecord>>, StatusCode> {
+    let rows = sqlx::query(
+        "SELECT r.id, r.user_id, u.full_name AS user_name, r.book_physical_id, bp.title AS book_title,
+                r.reserved_at, r.expires_at, r.status
+         FROM reservations r
+         JOIN users u ON u.id = r.user_id
+         JOIN books_physical bp ON bp.id = r.book_physical_id
+         ORDER BY r.reserved_at DESC",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    Ok(Json(
+        rows.into_iter()
+            .map(|r| ReservationRecord {
+                id: r.get("id"),
+                user_id: r.get("user_id"),
+                user_name: r.get("user_name"),
+                book_physical_id: r.get("book_physical_id"),
+                book_title: r.get("book_title"),
+                reserved_at: r.get("reserved_at"),
+                expires_at: r.get("expires_at"),
+                status: r.get("status"),
+            })
+            .collect(),
+    ))
+}
+
+async fn create_reservation(
+    State(state): State<Arc<AdminAppState>>,
+    Json(payload): Json<CreateReservationRequest>,
+) -> Result<(StatusCode, Json<serde_json::Value>), StatusCode> {
+    let res_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO reservations (user_id, book_physical_id) VALUES ($1, $2) RETURNING id",
+    )
+    .bind(payload.user_id)
+    .bind(payload.book_physical_id)
+    .fetch_one(&state.pool)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::json!({ "id": res_id, "status": "pending" })),
+    ))
+}
+
+async fn lms_sync_users(
+    State(state): State<Arc<AdminAppState>>,
+    Json(payload): Json<LmsSyncUsersRequest>,
+) -> Result<Json<LmsSyncUsersResponse>, StatusCode> {
+    let mut tx = state
+        .pool
+        .begin()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    let mut synced_count = 0usize;
+    for user in &payload.users {
+        let role = match user.role.as_str() {
+            "admin" | "librarian" | "member" => user.role.as_str(),
+            _ => "member",
+        };
+        sqlx::query(
+            "INSERT INTO users (external_lms_id, full_name, email, role)
+             VALUES ($1, $2, $3, $4)
+             ON CONFLICT (external_lms_id) DO UPDATE
+             SET full_name = EXCLUDED.full_name,
+                 email = EXCLUDED.email,
+                 role = EXCLUDED.role,
+                 updated_at = NOW()",
+        )
+        .bind(&user.external_lms_id)
+        .bind(&user.full_name)
+        .bind(&user.email)
+        .bind(role)
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        synced_count += 1;
+    }
+
+    tx.commit()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    Ok(Json(LmsSyncUsersResponse {
+        synced_count,
+        institution_code: payload.institution_code,
+    }))
+}
+
+async fn embed_book_iframe(
+    State(state): State<Arc<AdminAppState>>,
+    Path(id): Path<Uuid>,
+    Query(query): Query<EmbedQuery>,
+) -> impl IntoResponse {
+    let validation = Validation::default();
+    let decoded = decode::<EmbedClaims>(
+        &query.token,
+        &DecodingKey::from_secret(state.jwt_secret.as_bytes()),
+        &validation,
+    );
+
+    if decoded.is_err() {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Html("<!doctype html><html><body><p>Token JWT tidak valid atau kedaluwarsa.</p></body></html>".to_string()),
+        );
+    }
+
+    let row = sqlx::query("SELECT id FROM books_digital WHERE id = $1")
+        .bind(id)
+        .fetch_optional(&state.pool)
+        .await
+        .ok()
+        .flatten();
+
+    match row {
+        Some(_) => {
+            let redirect_html = format!(
+                r#"<!doctype html><html lang="id"><head><meta charset="utf-8" /><meta http-equiv="refresh" content="0;url=/embed/{}" /></head><body></body></html>"#,
+                id
+            );
+            (StatusCode::OK, Html(redirect_html))
+        }
+        None => (
+            StatusCode::NOT_FOUND,
+            Html("<!doctype html><html><body><p>Buku tidak ditemukan.</p></body></html>".to_string()),
+        ),
+    }
+}

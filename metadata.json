@@ -1,0 +1,6 @@
+{
+  "name": "Pustaka Terpadu",
+  "description": "Sistem Perpustakaan Terintegrasi untuk koleksi digital dan fisik dengan pembaca PDF Canvas, Text-to-Speech, manajemen peminjaman, denda otomatis, serta integrasi LMS.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
