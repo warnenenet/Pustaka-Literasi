@@ -97,19 +97,23 @@ pub fn ReaderView(book_id: Uuid, #[props(default = false)] is_embed: bool) -> El
             .ok()
     });
 
-    let pdf_bytes_res = use_resource(move || async move {
-        let book = book_res()?.as_ref()?.clone();
-        let resp = Request::get(&book.pdf_url).send().await.ok()?;
-        if !resp.ok() {
-            return None;
+    let pdf_bytes_res = use_resource(move || {
+        let maybe_book = book_res.read().as_ref().and_then(|b| b.clone());
+        async move {
+            let book = maybe_book?;
+            let resp = Request::get(&book.pdf_url).send().await.ok()?;
+            if !resp.ok() {
+                return None;
+            }
+            resp.binary().await.ok()
         }
-        resp.binary().await.ok()
     });
 
     // Render halaman aktif dari cache byte PDF di memori tanpa request ulang ke server
     use_effect(move || {
         let page_index = active_page();
-        match pdf_bytes_res() {
+        let bytes_state = pdf_bytes_res.read().clone();
+        match bytes_state {
             None => {
                 is_rendering.set(true);
             }
@@ -119,12 +123,41 @@ pub fn ReaderView(book_id: Uuid, #[props(default = false)] is_embed: bool) -> El
             }
             Some(Some(bytes)) => {
                 is_rendering.set(true);
-                let Ok(bindings) = Pdfium::bind_to_system_library() else {
-                    status_message.set("Modul Pdfium WASM belum diinisialisasi di browser.".to_string());
-                    is_rendering.set(false);
-                    return;
+
+                #[cfg(target_arch = "wasm32")]
+                let pdfium = {
+                    let has_pdfium_module = web_sys::window()
+                        .and_then(|win| {
+                            js_sys::Reflect::get(
+                                &win,
+                                &wasm_bindgen::JsValue::from_str("PDFiumModule"),
+                            )
+                            .ok()
+                        })
+                        .map(|v| !v.is_undefined() && !v.is_null())
+                        .unwrap_or(false);
+
+                    if !has_pdfium_module {
+                        status_message.set(
+                            "Modul Pdfium WASM belum dimuat di browser.".to_string(),
+                        );
+                        is_rendering.set(false);
+                        return;
+                    }
+                    Pdfium::default()
                 };
-                let pdfium = Pdfium::new(bindings);
+
+                #[cfg(not(target_arch = "wasm32"))]
+                let pdfium = {
+                    let Ok(bindings) = Pdfium::bind_to_system_library() else {
+                        status_message
+                            .set("Modul Pdfium belum tersedia di sistem.".to_string());
+                        is_rendering.set(false);
+                        return;
+                    };
+                    Pdfium::new(bindings)
+                };
+
                 if let Ok(document) = pdfium.load_pdf_from_byte_slice(&bytes, None) {
                     let count = document.pages().len().max(1);
                     if *total_pages.peek() != count {
@@ -141,7 +174,7 @@ pub fn ReaderView(book_id: Uuid, #[props(default = false)] is_embed: bool) -> El
                         if let Ok(bitmap) = page.render_with_config(&config) {
                             let width = bitmap.width() as u32;
                             let height = bitmap.height() as u32;
-                            let mut rgba = bitmap.as_rgba_bytes();
+                            let rgba = bitmap.as_rgba_bytes();
                             if let Some(window) = web_sys::window() {
                                 if let Some(doc) = window.document() {
                                     if let Some(el) = doc.get_element_by_id("pdfium-canvas") {
@@ -154,7 +187,7 @@ pub fn ReaderView(book_id: Uuid, #[props(default = false)] is_embed: bool) -> El
                                                 {
                                                     if let Ok(img) =
                                                         ImageData::new_with_u8_clamped_array_and_sh(
-                                                            Clamped(&mut rgba),
+                                                            Clamped(rgba.as_slice()),
                                                             width,
                                                             height,
                                                         )
@@ -369,9 +402,11 @@ pub fn ReaderView(book_id: Uuid, #[props(default = false)] is_embed: bool) -> El
     let mut go_prev_fab = go_prev.clone();
     let mut go_next_fab = go_next.clone();
 
-    let book_title = book_res()
-        .and_then(|b| b)
-        .map(|b| b.title)
+    let book_title = book_res
+        .read()
+        .as_ref()
+        .and_then(|b| b.as_ref())
+        .map(|b| b.title.clone())
         .unwrap_or_else(|| "Memuat Dokumen...".to_string());
 
     rsx! {
@@ -379,7 +414,6 @@ pub fn ReaderView(book_id: Uuid, #[props(default = false)] is_embed: bool) -> El
             class: "w-[100vw] h-[100dvh] overflow-y-auto overflow-x-hidden bg-[#181512] text-stone-100 flex flex-col justify-between relative select-none focus:outline-none",
             "data-testid": if is_embed { "lms-embed-reader" } else { "standalone-reader" },
             tabindex: "0",
-            autofocus: true,
             onkeydown: move |evt| {
                 match evt.key() {
                     Key::ArrowLeft => {

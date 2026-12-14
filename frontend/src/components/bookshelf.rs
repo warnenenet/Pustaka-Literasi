@@ -43,17 +43,28 @@ pub fn BookshelfView() -> Element {
         loop {
             gloo_timers::future::TimeoutFuture::new(5000).await;
             if !is_manual_hover() {
-                if let Some(Some(books)) = books_resource() {
-                    if !books.is_empty() {
-                        let next_idx = match auto_showcase_id() {
-                            Some(curr_id) => {
-                                let curr_idx = books.iter().position(|b| b.id == curr_id).unwrap_or(0);
-                                (curr_idx + 1) % books.len()
-                            }
-                            None => 0,
-                        };
-                        auto_showcase_id.set(Some(books[next_idx].id));
+                let next_id = {
+                    let guard = books_resource.read_unchecked();
+                    if let Some(Some(books)) = &*guard {
+                        if !books.is_empty() {
+                            let next_idx = match auto_showcase_id() {
+                                Some(curr_id) => {
+                                    let curr_idx =
+                                        books.iter().position(|b| b.id == curr_id).unwrap_or(0);
+                                    (curr_idx + 1) % books.len()
+                                }
+                                None => 0,
+                            };
+                            Some(books[next_idx].id)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
                     }
+                };
+                if let Some(id) = next_id {
+                    auto_showcase_id.set(Some(id));
                 }
             }
         }
@@ -106,7 +117,7 @@ pub fn BookshelfView() -> Element {
 
                 // Rak buku kayu dengan animasi 3D buku terbuka elegan (duration-1000 + cubic-bezier)
                 div { class: "rounded-2xl bg-gradient-to-b from-[#6E472B] via-[#54351F] to-[#3B2313] p-6 sm:p-8 shadow-2xl border border-[#3B2313]/80",
-                    match books_resource() {
+                    match &*books_resource.read() {
                         Some(Some(books)) if !books.is_empty() => rsx! {
                             div { class: "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-8 pb-8 border-b-[14px] border-[#2E1A0F] shadow-[inset_0_-8px_16px_rgba(0,0,0,0.45)]",
                                 for book in books {

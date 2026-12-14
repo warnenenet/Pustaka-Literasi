@@ -22,7 +22,7 @@ COPY frontend ./frontend
 COPY migrations ./migrations
 
 # Compile Frontend Dioxus (WASM + assets) dan normalkan hasil ke /app/dist
-RUN cd /app/frontend && dx build --release --platform web && cd /app && \
+RUN cd /app/frontend && dx build --release --platform web --verbose && cd /app && \
     mkdir -p /app/dist && \
     if [ -d /app/target/dx/frontend/release/web/public ]; then \
         cp -r /app/target/dx/frontend/release/web/public/* /app/dist/; \

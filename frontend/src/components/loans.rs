@@ -110,7 +110,7 @@ pub fn LoansDashboard() -> Element {
                                 value: "{selected_book_id}",
                                 onchange: move |e| selected_book_id.set(e.value()),
                                 option { value: "", "Pilih buku fisik..." }
-                                if let Some(Some(books)) = physical_res() {
+                                if let Some(Some(books)) = &*physical_res.read() {
                                     for book in books {
                                         option { value: "{book.id}", "{book.title} ({book.available_copies}/{book.total_copies})" }
                                     }
@@ -152,27 +152,32 @@ pub fn LoansDashboard() -> Element {
                                 }
                             }
                             tbody { class: "divide-y divide-slate-100",
-                                if let Some(Some(loans)) = loans_res() {
+                                if let Some(Some(loans)) = &*loans_res.read() {
                                     for loan in loans {
-                                        tr { key: "{loan.id}",
-                                            td { class: "py-3 pr-4 font-medium", "{loan.user_name}" }
-                                            td { class: "py-3 pr-4", "{loan.book_title}" }
-                                            td { class: "py-3 pr-4 font-mono tabular-nums", "{loan.due_date}" }
-                                            td { class: "py-3 pr-4", "{loan.status}" }
-                                            td { class: "py-3 text-right",
-                                                if loan.returned_at.is_none() {
-                                                    button {
-                                                        class: "px-3 py-1 text-xs font-semibold bg-slate-900 text-white rounded-md",
-                                                        onclick: move |_| {
-                                                            let id = loan.id;
-                                                            spawn(async move {
-                                                                let _ = Request::post(&format!("/api/loans/{}/return", id))
-                                                                    .send()
-                                                                    .await;
-                                                                refresh_tick.set(refresh_tick() + 1);
-                                                            });
-                                                        },
-                                                        "Kembalikan"
+                                        {
+                                            let loan_id = loan.id;
+                                            let is_unreturned = loan.returned_at.is_none();
+                                            rsx! {
+                                                tr { key: "{loan.id}",
+                                                    td { class: "py-3 pr-4 font-medium", "{loan.user_name}" }
+                                                    td { class: "py-3 pr-4", "{loan.book_title}" }
+                                                    td { class: "py-3 pr-4 font-mono tabular-nums", "{loan.due_date}" }
+                                                    td { class: "py-3 pr-4", "{loan.status}" }
+                                                    td { class: "py-3 text-right",
+                                                        if is_unreturned {
+                                                            button {
+                                                                class: "px-3 py-1 text-xs font-semibold bg-slate-900 text-white rounded-md",
+                                                                onclick: move |_| {
+                                                                    spawn(async move {
+                                                                        let _ = Request::post(&format!("/api/loans/{}/return", loan_id))
+                                                                            .send()
+                                                                            .await;
+                                                                        refresh_tick.set(refresh_tick() + 1);
+                                                                    });
+                                                                },
+                                                                "Kembalikan"
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
@@ -185,7 +190,7 @@ pub fn LoansDashboard() -> Element {
 
                     div { class: "bg-white/85 backdrop-blur-md border border-cyan-100 rounded-xl p-6 shadow-sm",
                         h2 { class: "text-base font-bold text-slate-900 mb-4", "Antrean Reservasi Buku Fisik" }
-                        if let Some(Some(reservations)) = reservations_res() {
+                        if let Some(Some(reservations)) = &*reservations_res.read() {
                             ul { class: "divide-y divide-slate-100 text-xs",
                                 for res in reservations {
                                     li { key: "{res.id}", class: "py-2.5 flex items-center justify-between",
