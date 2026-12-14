@@ -119,7 +119,12 @@ pub fn ReaderView(book_id: Uuid, #[props(default = false)] is_embed: bool) -> El
             }
             Some(Some(bytes)) => {
                 is_rendering.set(true);
-                let pdfium = Pdfium::default();
+                let Ok(bindings) = Pdfium::bind_to_system_library() else {
+                    status_message.set("Modul Pdfium WASM belum diinisialisasi di browser.".to_string());
+                    is_rendering.set(false);
+                    return;
+                };
+                let pdfium = Pdfium::new(bindings);
                 if let Ok(document) = pdfium.load_pdf_from_byte_slice(&bytes, None) {
                     let count = document.pages().len().max(1);
                     if *total_pages.peek() != count {
