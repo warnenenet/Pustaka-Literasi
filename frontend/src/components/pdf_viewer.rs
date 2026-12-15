@@ -162,6 +162,20 @@ async fn bind_pdfium_wasm_once() -> Result<(), String> {
     }
 }
 
+fn apply_fallback(
+    mut extracted_text: Signal<String>,
+    mut total_pages: Signal<u16>,
+    fallback: String,
+    pages: u16,
+) {
+    if *extracted_text.peek() != fallback {
+        extracted_text.set(fallback);
+    }
+    if *total_pages.peek() != pages {
+        total_pages.set(pages);
+    }
+}
+
 #[component]
 pub fn ReaderView(book_id: Uuid, #[props(default = false)] is_embed: bool) -> Element {
     let mut active_page = use_signal(|| 0_u16);
@@ -258,25 +272,17 @@ pub fn ReaderView(book_id: Uuid, #[props(default = false)] is_embed: bool) -> El
             None => return,
         };
 
-        let set_fallback_text = || {
-            let fallback_text = format!(
-                "{}. Ditulis oleh {}. {}",
-                book.title, book.author, book.synopsis
-            );
-            if *extracted_text.peek() != fallback_text {
-                extracted_text.set(fallback_text);
-            }
-            let book_pages = (book.total_pages.max(1) as u16).max(1);
-            if *total_pages.peek() != book_pages {
-                total_pages.set(book_pages);
-            }
-        };
+        let fallback_text = format!(
+            "{}. Ditulis oleh {}. {}",
+            book.title, book.author, book.synopsis
+        );
+        let book_pages = (book.total_pages.max(1) as u16).max(1);
 
         if book.pdf_url.trim().is_empty() {
             if *use_canvas_pdfium.peek() {
                 use_canvas_pdfium.set(false);
             }
-            set_fallback_text();
+            apply_fallback(extracted_text, total_pages, fallback_text.clone(), book_pages);
             status_message.set("Siap dibaca".to_string());
             is_rendering.set(false);
             return;
@@ -292,7 +298,7 @@ pub fn ReaderView(book_id: Uuid, #[props(default = false)] is_embed: bool) -> El
                 if *use_canvas_pdfium.peek() {
                     use_canvas_pdfium.set(false);
                 }
-                set_fallback_text();
+                apply_fallback(extracted_text, total_pages, fallback_text.clone(), book_pages);
                 status_message.set(
                     init_err.unwrap_or_else(|| {
                         "PDFium WASM gagal dimuat — cek /pdfium.wasm".to_string()
@@ -311,7 +317,7 @@ pub fn ReaderView(book_id: Uuid, #[props(default = false)] is_embed: bool) -> El
             }
             Some(None) => {
                 use_canvas_pdfium.set(false);
-                set_fallback_text();
+                apply_fallback(extracted_text, total_pages, fallback_text.clone(), book_pages);
                 status_message.set(
                     "PDF eksternal dibatasi CORS — menampilkan penampil bawaan browser.".to_string(),
                 );
@@ -325,7 +331,7 @@ pub fn ReaderView(book_id: Uuid, #[props(default = false)] is_embed: bool) -> El
                     let guard = cell.borrow();
                     let Some(pdfium) = guard.as_ref() else {
                         use_canvas_pdfium.set(false);
-                        set_fallback_text();
+                        apply_fallback(extracted_text, total_pages, fallback_text.clone(), book_pages);
                         status_message.set(
                             "PDFium WASM belum terikat — cek /pdfium.wasm".to_string(),
                         );
@@ -388,7 +394,7 @@ pub fn ReaderView(book_id: Uuid, #[props(default = false)] is_embed: bool) -> El
                         }
                         Err(e) => {
                             use_canvas_pdfium.set(false);
-                            set_fallback_text();
+                            apply_fallback(extracted_text, total_pages, fallback_text.clone(), book_pages);
                             status_message.set(format!("Dokumen PDF tidak dapat didekode ({:?}).", e));
                         }
                     }
