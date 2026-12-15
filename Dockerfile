@@ -21,8 +21,8 @@ COPY backend ./backend
 COPY frontend ./frontend
 COPY migrations ./migrations
 
-# Pinned PDFium WASM binary release (PDFium 161.0.8206.0 from bblanchon/pdfium-binaries)
-ARG PDFIUM_WASM_VERSION=chromium/8206
+# Pinned PDFium WASM binary release compatible with pdfium-render (paulocoutinhox/pdfium-lib 8046c)
+ARG PDFIUM_WASM_VERSION=8046c
 
 # Compile Frontend Dioxus (WASM + assets) dan normalkan hasil ke /app/dist
 RUN cd /app/frontend && dx build --release --platform web --verbose && cd /app && \
@@ -36,16 +36,17 @@ RUN cd /app/frontend && dx build --release --platform web --verbose && cd /app &
     elif [ -d /app/dist/public ]; then \
         cp -r /app/dist/public/* /app/dist/; \
     fi && \
-    curl -fsSL "https://github.com/bblanchon/pdfium-binaries/releases/download/${PDFIUM_WASM_VERSION}/pdfium-wasm.tgz" \
+    curl -fsSL "https://github.com/paulocoutinhox/pdfium-lib/releases/download/${PDFIUM_WASM_VERSION}/wasm.tgz" \
       -o /tmp/pdfium-wasm.tgz && \
-    tar -xzf /tmp/pdfium-wasm.tgz -C /tmp lib/pdfium.js lib/pdfium.wasm && \
-    cp /tmp/lib/pdfium.js /tmp/lib/pdfium.wasm /app/dist/ && \
-    cp /tmp/lib/pdfium.js /tmp/lib/pdfium.wasm /app/frontend/dist/ && \
-    rm -rf /tmp/pdfium-wasm.tgz /tmp/lib && \
-    perl -0777 -i -pe 'my $tag = q{<script>window.Module=window.Module||{};window.Module.locateFile=function(f){return "/"+String(f).replace(/^\/+/,"");};window.__pdfiumReady=window.__pdfiumReady||new Promise(function(resolve,reject){var settled=false;function ok(m){if(settled)return;settled=true;window.PDFiumModuleInstance=m;window.__pdfiumRuntimeReady=true;resolve(m);}function fail(e){if(settled)return;settled=true;window.__pdfiumLoadError=String(e||"PDFium WASM gagal dimuat");reject(new Error(window.__pdfiumLoadError));}var prev=window.Module.onRuntimeInitialized;window.Module.onRuntimeInitialized=function(){if(typeof prev==="function"){try{prev();}catch(_){}}ok(window.Module);};window.Module.onAbort=function(e){fail("PDFium abort: "+String(e||""));};window.__onPdfiumScriptLoad=function(){if(typeof window.PDFiumModule==="function"){Promise.resolve(window.PDFiumModule({locateFile:window.Module.locateFile})).then(ok,fail);}else if(window.Module&&window.Module.calledRun&&window.Module.HEAPU8){ok(window.Module);}};window.__onPdfiumScriptError=function(){fail("Gagal mengunduh /pdfium.js");};});</script><script id="pustaka-pdfium-js" src="/pdfium.js" onload="window.__onPdfiumScriptLoad()" onerror="window.__onPdfiumScriptError()"></script></head>}; s|</head>|$tag|i;' /app/dist/index.html && \
+    tar -xzf /tmp/pdfium-wasm.tgz -C /tmp release/node/pdfium.js release/node/pdfium.wasm && \
+    cp /tmp/release/node/pdfium.js /tmp/release/node/pdfium.wasm /app/dist/ && \
+    cp /tmp/release/node/pdfium.js /tmp/release/node/pdfium.wasm /app/frontend/dist/ && \
+    rm -rf /tmp/pdfium-wasm.tgz /tmp/release && \
+    perl -0777 -i -pe 'my $tag = q{<script>window.Module=window.Module||{};window.Module.locateFile=function(f){return "/"+String(f).replace(/^\/+/,"");};window.__pdfiumReady=window.__pdfiumReady||new Promise(function(resolve,reject){var settled=false;function ok(m){if(settled)return;settled=true;if(m&&typeof m.PDFium_Init!=="function"){m.PDFium_Init=m._FPDF_InitLibrary||m.FPDF_InitLibrary||function(){return m.ccall("FPDF_InitLibrary",null,[],[]);};}if(m&&typeof m._PDFium_Init!=="function"){m._PDFium_Init=m._FPDF_InitLibrary||m.PDFium_Init;}window.PDFiumModuleInstance=m;window.Module=m;window.__pdfiumRuntimeReady=true;resolve(m);}function fail(e){if(settled)return;settled=true;window.__pdfiumLoadError=String(e||"PDFium WASM gagal dimuat");reject(new Error(window.__pdfiumLoadError));}var prev=window.Module.onRuntimeInitialized;window.Module.onRuntimeInitialized=function(){if(typeof prev==="function"){try{prev();}catch(_){}}ok(window.Module);};window.Module.onAbort=function(e){fail("PDFium abort: "+String(e||""));};window.__onPdfiumScriptLoad=function(){var factory=window.PDFiumModule||(typeof PDFiumModule==="function"?PDFiumModule:null);if(typeof factory==="function"){Promise.resolve(factory({locateFile:function(f){return "/"+String(f).replace(/^\/+/,"");}})).then(ok,fail);}else if(window.Module&&window.Module.calledRun&&window.Module.HEAPU8){ok(window.Module);}};window.__onPdfiumScriptError=function(){fail("Gagal mengunduh /pdfium.js");};});</script><script id="pustaka-pdfium-js" src="/pdfium.js" onload="window.__onPdfiumScriptLoad()" onerror="window.__onPdfiumScriptError()"></script></head>}; s|</head>|$tag|i;' /app/dist/index.html && \
     test -f /app/dist/index.html && \
     test -f /app/dist/pdfium.js && \
     test -f /app/dist/pdfium.wasm && \
+    grep -q 'PDFium_Init' /app/dist/pdfium.js && \
     grep -q '/pdfium.js' /app/dist/index.html && \
     find /app/dist -name "*.css" | grep -q .
 
