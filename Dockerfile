@@ -21,9 +21,12 @@ COPY backend ./backend
 COPY frontend ./frontend
 COPY migrations ./migrations
 
+# Pinned PDFium WASM binary release (PDFium 161.0.8206.0 from bblanchon/pdfium-binaries)
+ARG PDFIUM_WASM_VERSION=chromium/8206
+
 # Compile Frontend Dioxus (WASM + assets) dan normalkan hasil ke /app/dist
 RUN cd /app/frontend && dx build --release --platform web --verbose && cd /app && \
-    mkdir -p /app/dist && \
+    mkdir -p /app/dist /app/frontend/dist && \
     if [ -d /app/target/dx/frontend/release/web/public ]; then \
         cp -r /app/target/dx/frontend/release/web/public/* /app/dist/; \
     elif [ -d /app/target/dx/frontend/release/web ]; then \
@@ -33,7 +36,16 @@ RUN cd /app/frontend && dx build --release --platform web --verbose && cd /app &
     elif [ -d /app/dist/public ]; then \
         cp -r /app/dist/public/* /app/dist/; \
     fi && \
-    test -f /app/dist/index.html && find /app/dist -name "*.css" | grep -q .
+    curl -fsSL "https://github.com/bblanchon/pdfium-binaries/releases/download/${PDFIUM_WASM_VERSION}/pdfium-wasm.tgz" \
+      -o /tmp/pdfium-wasm.tgz && \
+    tar -xzf /tmp/pdfium-wasm.tgz -C /tmp lib/pdfium.js lib/pdfium.wasm && \
+    cp /tmp/lib/pdfium.js /tmp/lib/pdfium.wasm /app/dist/ && \
+    cp /tmp/lib/pdfium.js /tmp/lib/pdfium.wasm /app/frontend/dist/ && \
+    rm -rf /tmp/pdfium-wasm.tgz /tmp/lib && \
+    test -f /app/dist/index.html && \
+    test -f /app/dist/pdfium.js && \
+    test -f /app/dist/pdfium.wasm && \
+    find /app/dist -name "*.css" | grep -q .
 
 # Compile Backend Server dengan optimasi ukuran biner [profile.release] lalu strip biner ELF
 RUN cargo build --release --bin server && strip /app/target/release/server

@@ -3,10 +3,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use strsim::levenshtein;
 use wasm_bindgen::closure::Closure;
-use wasm_bindgen::JsCast;
+use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{
     IdleDeadline, IdleRequestOptions, SpeechRecognition, SpeechRecognitionError,
-    SpeechRecognitionEvent,
+    SpeechRecognitionErrorCode, SpeechRecognitionEvent,
 };
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -88,18 +88,46 @@ struct RecognitionSession {
     _on_end: Closure<dyn FnMut()>,
 }
 
+fn has_speech_recognition_support() -> bool {
+    let Some(win) = web_sys::window() else {
+        return false;
+    };
+    let has_std = js_sys::Reflect::get(&win, &JsValue::from_str("SpeechRecognition"))
+        .ok()
+        .map(|v| !v.is_undefined() && !v.is_null())
+        .unwrap_or(false);
+    let has_webkit = js_sys::Reflect::get(&win, &JsValue::from_str("webkitSpeechRecognition"))
+        .ok()
+        .map(|v| !v.is_undefined() && !v.is_null())
+        .unwrap_or(false);
+    has_std || has_webkit
+}
+
+fn is_mobile_or_android_ua() -> bool {
+    let Some(win) = web_sys::window() else {
+        return false;
+    };
+    let ua = js_sys::Reflect::get(&win, &JsValue::from_str("navigator"))
+        .ok()
+        .and_then(|nav| js_sys::Reflect::get(&nav, &JsValue::from_str("userAgent")).ok())
+        .and_then(|v| v.as_string())
+        .unwrap_or_default()
+        .to_lowercase();
+    ua.contains("android")
+        || ua.contains("mobile")
+        || ua.contains("iphone")
+        || ua.contains("ipad")
+}
+
 fn create_speech_recognition() -> Option<SpeechRecognition> {
     let win = web_sys::window()?;
-    let ctor_val = js_sys::Reflect::get(&win, &wasm_bindgen::JsValue::from_str("SpeechRecognition"))
+    let ctor_val = js_sys::Reflect::get(&win, &JsValue::from_str("SpeechRecognition"))
         .ok()
         .filter(|v| !v.is_undefined() && !v.is_null())
         .or_else(|| {
-            js_sys::Reflect::get(
-                &win,
-                &wasm_bindgen::JsValue::from_str("webkitSpeechRecognition"),
-            )
-            .ok()
-            .filter(|v| !v.is_undefined() && !v.is_null())
+            js_sys::Reflect::get(&win, &JsValue::from_str("webkitSpeechRecognition"))
+                .ok()
+                .filter(|v| !v.is_undefined() && !v.is_null())
         })?;
     let ctor: js_sys::Function = ctor_val.dyn_into().ok()?;
     let instance = js_sys::Reflect::construct(&ctor, &js_sys::Array::new()).ok()?;
@@ -112,6 +140,7 @@ pub fn ReadingAssessment(
     #[props(default = "id-ID".to_string())] lang: String,
     on_close: EventHandler<()>,
 ) -> Element {
+    let stt_supported = use_hook(has_speech_recognition_support);
     let mut is_listening = use_signal(|| false);
     let mut final_transcript = use_signal(String::new);
     let mut interim_transcript = use_signal(String::new);
@@ -179,9 +208,13 @@ pub fn ReadingAssessment(
             let Some(win) = web_sys::window() else {
                 return;
             };
-            let started = start_ms();
+            let started = *start_ms.peek();
             let now = win.performance().map(|p| p.now()).unwrap_or(0.0);
-            let elapsed = if started > 0.0 { (now - started).max(0.0) } else { 0.0 };
+            let elapsed = if started > 0.0 {
+                (now - started).max(0.0)
+            } else {
+                0.0
+            };
             let ref_for_idle = ref_copy.clone();
 
             let spoken_for_idle = spoken.clone();
@@ -208,7 +241,11 @@ pub fn ReadingAssessment(
         let holder = session_holder.clone();
         let mut stop_fn = stop_recognition.clone();
         let schedule_fn = schedule_idle_scoring.clone();
-        let stt_lang = lang.clone();
+        let stt_lang = if lang.trim().is_empty() {
+            "id-ID".to_string()
+        } else {
+            lang.clone()
+        };
         move |_| {
             if is_listening() {
                 stop_fn();
@@ -217,18 +254,21 @@ pub fn ReadingAssessment(
 
             error_message.set(None);
             let Some(recognition) = create_speech_recognition() else {
-                error_message.set(Some(
-                    "Browser tidak mendukung SpeechRecognition bawaan OS.".to_string(),
-                ));
+                error_message.set(Some("STT tidak didukung browser ini.".to_string()));
                 return;
             };
 
-            let _ = recognition.set_continuous(true);
+            // Gunakan continuous = false pada Chrome Android / mobile agar jauh lebih stabil
+            let use_continuous = !is_mobile_or_android_ua();
+            let _ = recognition.set_continuous(use_continuous);
             recognition.set_interim_results(true);
             recognition.set_lang(&stt_lang);
 
-            if start_ms() <= 0.0 {
-                if let Some(now) = web_sys::window().and_then(|w| w.performance()).map(|p| p.now()) {
+            if *start_ms.peek() <= 0.0 {
+                if let Some(now) = web_sys::window()
+                    .and_then(|w| w.performance())
+                    .map(|p| p.now())
+                {
                     start_ms.set(now);
                 }
             }
@@ -236,10 +276,11 @@ pub fn ReadingAssessment(
             let mut schedule_on_result = schedule_fn.clone();
             let on_result = Closure::<dyn FnMut(SpeechRecognitionEvent)>::new(
                 move |evt: SpeechRecognitionEvent| {
+                    // TODO: verifikasi dengan cargo check (evt.results() pada versi web-sys aktif)
                     if let Some(results) = evt.results() {
                         let len = results.length();
                         let start_idx = evt.result_index();
-                        let mut acc_final = final_transcript();
+                        let mut acc_final = final_transcript.peek().clone();
                         let mut interim = String::new();
 
                         for i in start_idx..len {
@@ -271,13 +312,46 @@ pub fn ReadingAssessment(
 
             let on_error = Closure::<dyn FnMut(SpeechRecognitionError)>::new(
                 move |evt: SpeechRecognitionError| {
-                    error_message.set(Some(format!("STT berhenti: {:?}", evt.error())));
+                    let msg = match evt.error() {
+                        SpeechRecognitionErrorCode::NotAllowed
+                        | SpeechRecognitionErrorCode::ServiceNotAllowed => {
+                            "Izin mikrofon ditolak (not-allowed). Aktifkan izin mikrofon di browser.".to_string()
+                        }
+                        SpeechRecognitionErrorCode::NoSpeech => {
+                            "Tidak ada suara terdeteksi (no-speech). Coba ulangi lebih dekat ke mikrofon.".to_string()
+                        }
+                        SpeechRecognitionErrorCode::LanguageNotSupported => {
+                            "Bahasa id-ID tidak didukung oleh layanan STT perangkat ini (language-not-supported).".to_string()
+                        }
+                        SpeechRecognitionErrorCode::AudioCapture => {
+                            "Perangkat mikrofon tidak tersedia (audio-capture).".to_string()
+                        }
+                        SpeechRecognitionErrorCode::Network => {
+                            "Koneksi ke layanan pengenalan suara terputus (network).".to_string()
+                        }
+                        other => format!("STT berhenti: {:?}", other),
+                    };
+                    error_message.set(Some(msg));
                     is_listening.set(false);
                 },
             );
 
+            let mut schedule_on_end = schedule_fn.clone();
             let on_end = Closure::<dyn FnMut()>::new(move || {
                 is_listening.set(false);
+                let mut spoken_final = final_transcript.peek().clone();
+                let trailing_interim = interim_transcript.peek().clone();
+                if !trailing_interim.trim().is_empty() {
+                    if !spoken_final.is_empty() {
+                        spoken_final.push(' ');
+                    }
+                    spoken_final.push_str(trailing_interim.trim());
+                    final_transcript.set(spoken_final.clone());
+                    interim_transcript.set(String::new());
+                }
+                if !spoken_final.trim().is_empty() {
+                    schedule_on_end(spoken_final);
+                }
             });
 
             recognition.set_onresult(Some(on_result.as_ref().unchecked_ref()));
@@ -299,7 +373,9 @@ pub fn ReadingAssessment(
     };
 
     let current = score();
-    let combined_text = format!("{} {}", final_transcript(), interim_transcript()).trim().to_string();
+    let combined_text = format!("{} {}", final_transcript(), interim_transcript())
+        .trim()
+        .to_string();
 
     rsx! {
         div { class: "mb-2.5 bg-stone-950/95 backdrop-blur-md border border-white/15 rounded-2xl p-3.5 text-stone-100 shadow-2xl space-y-3",
@@ -340,28 +416,35 @@ pub fn ReadingAssessment(
                 }
             }
 
-            if let Some(err) = error_message() {
-                p { class: "text-xs text-rose-300 bg-rose-950/60 border border-rose-500/30 rounded-lg px-3 py-2",
-                    "{err}"
+            if !stt_supported {
+                div { class: "rounded-xl bg-amber-950/70 border border-amber-500/40 px-3 py-2.5 text-xs text-amber-200 flex items-center justify-between gap-2",
+                    span { class: "font-semibold", "STT tidak didukung browser ini" }
+                    span { class: "text-[11px] text-amber-300/80", "Gunakan Chrome / Edge" }
                 }
-            }
-
-            div { class: "rounded-xl bg-black/40 border border-white/10 px-3 py-2 max-h-20 overflow-y-auto text-xs text-stone-200",
-                if combined_text.is_empty() {
-                    span { class: "text-stone-500 italic", "Tekan Mulai Rekam lalu baca halaman ini..." }
-                } else {
-                    "{combined_text}"
+            } else {
+                if let Some(err) = error_message() {
+                    p { class: "text-xs text-rose-300 bg-rose-950/60 border border-rose-500/30 rounded-lg px-3 py-2",
+                        "{err}"
+                    }
                 }
-            }
 
-            button {
-                r#type: "button",
-                onclick: toggle_stt,
-                class: format!(
-                    "w-full min-h-[44px] px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer transition-colors {}",
-                    if is_listening() { "bg-rose-600 hover:bg-rose-700 text-white" } else { "bg-emerald-600 hover:bg-emerald-500 text-white" }
-                ),
-                if is_listening() { "Hentikan STT" } else { "Mulai Rekam Baca" }
+                div { class: "rounded-xl bg-black/40 border border-white/10 px-3 py-2 max-h-20 overflow-y-auto text-xs text-stone-200",
+                    if combined_text.is_empty() {
+                        span { class: "text-stone-500 italic", "Tekan Mulai Rekam lalu baca halaman ini..." }
+                    } else {
+                        "{combined_text}"
+                    }
+                }
+
+                button {
+                    r#type: "button",
+                    onclick: toggle_stt,
+                    class: format!(
+                        "w-full min-h-[44px] px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer transition-colors {}",
+                        if is_listening() { "bg-rose-600 hover:bg-rose-700 text-white" } else { "bg-emerald-600 hover:bg-emerald-500 text-white" }
+                    ),
+                    if is_listening() { "Hentikan STT" } else { "Mulai Rekam Baca" }
+                }
             }
         }
     }
