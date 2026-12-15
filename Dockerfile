@@ -42,9 +42,11 @@ RUN cd /app/frontend && dx build --release --platform web --verbose && cd /app &
     cp /tmp/lib/pdfium.js /tmp/lib/pdfium.wasm /app/dist/ && \
     cp /tmp/lib/pdfium.js /tmp/lib/pdfium.wasm /app/frontend/dist/ && \
     rm -rf /tmp/pdfium-wasm.tgz /tmp/lib && \
+    perl -0777 -i -pe 'my $tag = q{<script>window.Module=window.Module||{};window.Module.locateFile=function(f){return "/"+String(f).replace(/^\/+/,"");};window.__pdfiumReady=window.__pdfiumReady||new Promise(function(resolve,reject){var settled=false;function ok(m){if(settled)return;settled=true;window.PDFiumModuleInstance=m;window.__pdfiumRuntimeReady=true;resolve(m);}function fail(e){if(settled)return;settled=true;window.__pdfiumLoadError=String(e||"PDFium WASM gagal dimuat");reject(new Error(window.__pdfiumLoadError));}var prev=window.Module.onRuntimeInitialized;window.Module.onRuntimeInitialized=function(){if(typeof prev==="function"){try{prev();}catch(_){}}ok(window.Module);};window.Module.onAbort=function(e){fail("PDFium abort: "+String(e||""));};window.__onPdfiumScriptLoad=function(){if(typeof window.PDFiumModule==="function"){Promise.resolve(window.PDFiumModule({locateFile:window.Module.locateFile})).then(ok,fail);}else if(window.Module&&window.Module.calledRun&&window.Module.HEAPU8){ok(window.Module);}};window.__onPdfiumScriptError=function(){fail("Gagal mengunduh /pdfium.js");};});</script><script id="pustaka-pdfium-js" src="/pdfium.js" onload="window.__onPdfiumScriptLoad()" onerror="window.__onPdfiumScriptError()"></script></head>}; s|</head>|$tag|i;' /app/dist/index.html && \
     test -f /app/dist/index.html && \
     test -f /app/dist/pdfium.js && \
     test -f /app/dist/pdfium.wasm && \
+    grep -q '/pdfium.js' /app/dist/index.html && \
     find /app/dist -name "*.css" | grep -q .
 
 # Compile Backend Server dengan optimasi ukuran biner [profile.release] lalu strip biner ELF

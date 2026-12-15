@@ -1,8 +1,9 @@
 mod handlers;
 
 use axum::{
+    body::Body,
     extract::{Path, Query, Request, State},
-    http::{HeaderMap, StatusCode},
+    http::{header, HeaderMap, Method, StatusCode, Uri},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
     routing::{delete, get, post},
@@ -30,7 +31,7 @@ use std::{collections::HashMap, net::SocketAddr, sync::Arc};
 use tokio::sync::RwLock;
 use tower_http::{
     cors::{Any, CorsLayer},
-    services::{ServeDir, ServeFile},
+    services::ServeDir,
 };
 use uuid::Uuid;
 
@@ -164,9 +165,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             require_api_key_middleware,
         ));
 
-    let spa_service = ServeDir::new("dist").not_found_service(ServeFile::new("dist/index.html"));
+    let spa_service = ServeDir::new("dist").fallback(get(spa_fallback_handler));
 
     let app = Router::new()
+        .route("/pdfium.js", get(serve_pdfium_js))
+        .route("/pdfium.wasm", get(serve_pdfium_wasm))
         .route("/api/auth/status", get(auth_status))
         .route("/api/auth/setup", post(auth_setup))
         .route("/api/auth/login", post(auth_login))
@@ -206,6 +209,96 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     axum::serve(listener, app).await?;
 
     Ok(())
+}
+
+async fn serve_pdfium_js(method: Method) -> Response {
+    serve_dist_binary(method, "pdfium.js", "application/javascript; charset=utf-8").await
+}
+
+async fn serve_pdfium_wasm(method: Method) -> Response {
+    serve_dist_binary(method, "pdfium.wasm", "application/wasm").await
+}
+
+async fn serve_dist_binary(
+    method: Method,
+    rel_path: &str,
+    content_type: &'static str,
+) -> Response {
+    let candidates = [
+        format!("dist/{}", rel_path),
+        format!("frontend/dist/{}", rel_path),
+    ];
+
+    for candidate in candidates {
+        if method == Method::HEAD {
+            if let Ok(meta) = tokio::fs::metadata(&candidate).await {
+                if meta.is_file() {
+                    return Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, content_type)
+                        .header(header::CACHE_CONTROL, "public, max-age=3600")
+                        .header(header::CONTENT_LENGTH, meta.len().to_string())
+                        .body(Body::empty())
+                        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+                }
+            }
+        } else if let Ok(bytes) = tokio::fs::read(&candidate).await {
+            return Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, content_type)
+                .header(header::CACHE_CONTROL, "public, max-age=3600")
+                .header(header::CONTENT_LENGTH, bytes.len().to_string())
+                .body(Body::from(bytes))
+                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+        }
+    }
+
+    (
+        StatusCode::NOT_FOUND,
+        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+        format!("{} tidak ditemukan di server.", rel_path),
+    )
+        .into_response()
+}
+
+fn is_static_asset_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    if lower.starts_with("/api/")
+        || lower.starts_with("/assets/")
+        || lower.starts_with("/wasm/")
+        || lower == "/pdfium.js"
+        || lower == "/pdfium.wasm"
+    {
+        return true;
+    }
+
+    [
+        ".js", ".mjs", ".wasm", ".css", ".map", ".png", ".jpg", ".jpeg", ".webp", ".svg", ".ico",
+        ".json", ".woff", ".woff2", ".ttf",
+    ]
+    .iter()
+    .any(|ext| lower.ends_with(ext))
+}
+
+async fn spa_fallback_handler(uri: Uri) -> Response {
+    if is_static_asset_path(uri.path()) {
+        return (
+            StatusCode::NOT_FOUND,
+            [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+            "Asset tidak ditemukan.",
+        )
+            .into_response();
+    }
+
+    match tokio::fs::read_to_string("dist/index.html").await {
+        Ok(html) => (StatusCode::OK, Html(html)).into_response(),
+        Err(_) => (
+            StatusCode::NOT_FOUND,
+            [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+            "dist/index.html tidak ditemukan.",
+        )
+            .into_response(),
+    }
 }
 
 async fn require_api_key_middleware(

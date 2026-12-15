@@ -50,6 +50,27 @@ fn find_indonesian_voice(synth: &SpeechSynthesis) -> Option<SpeechSynthesisVoice
 }
 
 #[cfg(target_arch = "wasm32")]
+async fn probe_single_asset(path: &str) -> String {
+    match Request::get(path).send().await {
+        Ok(resp) => {
+            let ct = resp
+                .headers()
+                .get("content-type")
+                .unwrap_or_else(|| "-".to_string());
+            format!("{}: HTTP {} ({})", path, resp.status(), ct)
+        }
+        Err(err) => format!("{}: gagal jaringan ({:?})", path, err),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn probe_pdfium_http_status() -> String {
+    let js_status = probe_single_asset("/pdfium.js").await;
+    let wasm_status = probe_single_asset("/pdfium.wasm").await;
+    format!("{} | {}", js_status, wasm_status)
+}
+
+#[cfg(target_arch = "wasm32")]
 async fn bind_pdfium_wasm_once() -> Result<(), String> {
     if PDFIUM_SINGLETON.with(|cell| cell.borrow().is_some()) {
         return Ok(());
@@ -59,43 +80,52 @@ async fn bind_pdfium_wasm_once() -> Result<(), String> {
         return Err("Window browser tidak tersedia.".to_string());
     };
 
-    // Pastikan runtime Emscripten (pdfium.js + /pdfium.wasm) selesai inisialisasi
-    for _ in 0..160 {
-        if let Ok(err_val) = js_sys::Reflect::get(&win, &JsValue::from_str("__pdfiumLoadError")) {
-            if let Some(err_str) = err_val.as_string() {
-                if !err_str.is_empty() {
-                    return Err(format!("PDFium WASM gagal dimuat — cek /pdfium.wasm ({})", err_str));
-                }
+    // Tunggu window.__pdfiumReady tersedia (jika script dari app.rs/index.html baru disisipkan)
+    let mut ready_promise_opt: Option<js_sys::Promise> = None;
+    for _ in 0..80 {
+        if let Ok(val) = js_sys::Reflect::get(&win, &JsValue::from_str("__pdfiumReady")) {
+            if let Ok(p) = val.dyn_into::<js_sys::Promise>() {
+                ready_promise_opt = Some(p);
+                break;
             }
-        }
-        let ready = js_sys::Reflect::get(&win, &JsValue::from_str("__pdfiumRuntimeReady"))
-            .ok()
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        if ready {
-            break;
         }
         TimeoutFuture::new(50).await;
     }
 
-    let ready = js_sys::Reflect::get(&win, &JsValue::from_str("__pdfiumRuntimeReady"))
+    let Some(ready_promise) = ready_promise_opt else {
+        let http_info = probe_pdfium_http_status().await;
+        return Err(format!(
+            "Loader window.__pdfiumReady tidak ditemukan — {}",
+            http_info
+        ));
+    };
+
+    if let Err(err) = JsFuture::from(ready_promise).await {
+        let http_info = probe_pdfium_http_status().await;
+        let detail = err
+            .as_string()
+            .or_else(|| {
+                js_sys::Reflect::get(&err, &JsValue::from_str("message"))
+                    .ok()
+                    .and_then(|v| v.as_string())
+            })
+            .unwrap_or_else(|| format!("{:?}", err));
+        return Err(format!(
+            "PDFium WASM gagal diinisialisasi ({}) — {}",
+            detail, http_info
+        ));
+    }
+
+    let runtime_ready = js_sys::Reflect::get(&win, &JsValue::from_str("__pdfiumRuntimeReady"))
         .ok()
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-
-    if !ready {
-        // Cek apakah /pdfium.wasm dapat dijangkau agar pesan error ke UI informatif
-        let probe = Request::get("/pdfium.wasm").send().await;
-        return match probe {
-            Ok(resp) if !resp.ok() => Err(format!(
-                "PDFium WASM gagal dimuat — cek /pdfium.wasm (HTTP {})",
-                resp.status()
-            )),
-            Ok(_) => Err(
-                "PDFium WASM timeout saat inisialisasi Emscripten Module — cek /pdfium.js".to_string(),
-            ),
-            Err(_) => Err("PDFium WASM gagal dimuat — cek /pdfium.wasm".to_string()),
-        };
+    if !runtime_ready {
+        let http_info = probe_pdfium_http_status().await;
+        return Err(format!(
+            "Runtime PDFium Emscripten belum siap — {}",
+            http_info
+        ));
     }
 
     // Ekspos wasm_bindgen::exports() ke window agar JS wrapper `initialize_pdfium_render` dapat mengikat callback
@@ -106,31 +136,73 @@ async fn bind_pdfium_wasm_once() -> Result<(), String> {
         &local_exports,
     );
 
-    // Panggil `initialize_pdfium_render(window.Module, window.__pustakaWasmExports, false)` yang diekspor pdfium-render
-    // TODO: verifikasi dengan cargo check (signature JS export /wasm/frontend.js & wasm_bindgen::exports())
+    // Temukan modul JS wasm-bindgen Dioxus secara dinamis (baik /assets/frontend-*.js maupun /wasm/frontend.js)
     let js_fn = js_sys::Function::new_no_args(
-        "return (async () => { \
-            const mod = await import('/wasm/frontend.js'); \
-            if (typeof mod.initialize_pdfium_render !== 'function') { return false; } \
-            return Boolean(mod.initialize_pdfium_render(window.Module, window.__pustakaWasmExports, false)); \
-        })();",
+        r#"return (async () => {
+            const pdfiumMod = window.PDFiumModuleInstance || window.Module;
+            if (!pdfiumMod) {
+                return 'ERR:Objek Module/PDFiumModuleInstance kosong setelah __pdfiumReady';
+            }
+            const candidates = new Set();
+            for (const el of document.querySelectorAll('link[rel="modulepreload"][href], script[src]')) {
+                const href = el.getAttribute('href') || el.getAttribute('src') || '';
+                if (href && href.includes('.js') && !href.endsWith('/pdfium.js')) {
+                    candidates.add(href);
+                }
+            }
+            for (const sc of document.querySelectorAll('script[type="module"]')) {
+                const txt = sc.textContent || '';
+                for (const m of txt.matchAll(/(?:from\s+|import\s*\(\s*)["']([^"']+\.js(?:\?[^"']*)?)["']/g)) {
+                    if (!m[1].endsWith('/pdfium.js')) candidates.add(m[1]);
+                }
+            }
+            if (window.performance && typeof performance.getEntriesByType === 'function') {
+                for (const entry of performance.getEntriesByType('resource')) {
+                    if (entry.name && entry.name.includes('.js') && !entry.name.endsWith('/pdfium.js')) {
+                        try {
+                            const u = new URL(entry.name, window.location.href);
+                            if (u.origin === window.location.origin) {
+                                candidates.add(u.pathname + u.search);
+                            }
+                        } catch (_) {}
+                    }
+                }
+            }
+            candidates.add('/wasm/frontend.js');
+            candidates.add('/assets/frontend.js');
+
+            const errors = [];
+            for (const url of candidates) {
+                try {
+                    const mod = await import(url);
+                    if (typeof mod.initialize_pdfium_render === 'function') {
+                        const ok = Boolean(mod.initialize_pdfium_render(pdfiumMod, window.__pustakaWasmExports, false));
+                        return ok ? 'OK' : ('ERR:initialize_pdfium_render() mengembalikan false dari ' + url);
+                    }
+                } catch (e) {
+                    errors.push(url + ': ' + (e && e.message ? e.message : String(e)));
+                }
+            }
+            return 'ERR:initialize_pdfium_render tidak ditemukan. Dicoba [' + Array.from(candidates).join(', ') + '] -> ' + errors.join(' | ');
+        })();"#,
     );
 
     let promise_val = js_fn
         .call0(&JsValue::NULL)
-        .map_err(|_| "Gagal memanggil initialize_pdfium_render pada modul WASM.".to_string())?;
+        .map_err(|_| "Gagal mengeksekusi pengikat modul PDFium.".to_string())?;
     let promise: js_sys::Promise = promise_val
         .dyn_into()
-        .map_err(|_| "initialize_pdfium_render tidak mengembalikan Promise valid.".to_string())?;
-    let bound_val = JsFuture::from(promise)
+        .map_err(|_| "Pengikat modul PDFium tidak mengembalikan Promise valid.".to_string())?;
+    let bind_result = JsFuture::from(promise)
         .await
-        .map_err(|_| "PDFium WASM gagal dimuat — cek /pdfium.wasm & /pdfium.js".to_string())?;
+        .map_err(|err| format!("Gagal mengikat modul PDFium ({:?})", err))?;
 
-    if bound_val.as_bool() != Some(true) {
-        return Err("PDFium WASM gagal diikat oleh initialize_pdfium_render().".to_string());
+    let status_str = bind_result.as_string().unwrap_or_default();
+    if status_str != "OK" {
+        let http_info = probe_pdfium_http_status().await;
+        return Err(format!("{} — {}", status_str, http_info));
     }
 
-    // TODO: verifikasi dengan cargo check (Pdfium::bind_to_system_library() & Pdfium::new() pada pdfium-render 0.8 target wasm32)
     match Pdfium::bind_to_system_library() {
         Ok(bindings) => {
             let instance = Pdfium::new(bindings);
@@ -139,9 +211,12 @@ async fn bind_pdfium_wasm_once() -> Result<(), String> {
             });
             Ok(())
         }
-        Err(e) => Err(format!(
-            "Gagal memuat PDFium WASM — cek /pdfium.wasm ({e:?})"
-        )),
+        Err(e) => {
+            let http_info = probe_pdfium_http_status().await;
+            Err(format!(
+                "Pdfium::bind_to_system_library() gagal ({e:?}) — {http_info}"
+            ))
+        }
     }
 }
 
@@ -192,6 +267,8 @@ pub fn ReaderView(book_id: Uuid, #[props(default = false)] is_embed: bool) -> El
     let mut status_message = use_signal(|| "Menyiapkan pembaca...".to_string());
     let mut is_rendering = use_signal(|| true);
     let mut use_canvas_pdfium = use_signal(|| false);
+    let mut canvas_mounted = use_signal(|| false);
+    let mut show_debug_iframe = use_signal(|| false);
 
     // State inisialisasi Pdfium WASM sekali via use_hook
     let mut pdfium_ready = use_signal(|| None::<bool>);
@@ -259,6 +336,7 @@ pub fn ReaderView(book_id: Uuid, #[props(default = false)] is_embed: bool) -> El
         let page_index = active_page();
         let ready_state = pdfium_ready();
         let init_err = pdfium_error();
+        let is_canvas_mounted = canvas_mounted();
         let book_state = book_res.read().clone();
         let bytes_state = pdf_bytes_res.read().clone();
 
@@ -324,7 +402,13 @@ pub fn ReaderView(book_id: Uuid, #[props(default = false)] is_embed: bool) -> El
                 is_rendering.set(false);
             }
             Some(Some(bytes)) => {
-                use_canvas_pdfium.set(true);
+                if !*use_canvas_pdfium.peek() {
+                    use_canvas_pdfium.set(true);
+                }
+                if !is_canvas_mounted {
+                    is_rendering.set(true);
+                    return;
+                }
                 is_rendering.set(true);
 
                 PDFIUM_SINGLETON.with(|cell| {
@@ -333,9 +417,18 @@ pub fn ReaderView(book_id: Uuid, #[props(default = false)] is_embed: bool) -> El
                         use_canvas_pdfium.set(false);
                         apply_fallback(extracted_text, total_pages, fallback_text.clone(), book_pages);
                         status_message.set(
-                            "PDFium WASM belum terikat — cek /pdfium.wasm".to_string(),
+                            "PDFium WASM belum terikat — cek /pdfium.wasm & /pdfium.js".to_string(),
                         );
                         is_rendering.set(false);
+                        return;
+                    };
+
+                    let Some(canvas) = web_sys::window()
+                        .and_then(|w| w.document())
+                        .and_then(|d| d.get_element_by_id("pdfium-canvas"))
+                        .and_then(|el| el.dyn_into::<HtmlCanvasElement>().ok())
+                    else {
+                        is_rendering.set(true);
                         return;
                     };
 
@@ -359,25 +452,17 @@ pub fn ReaderView(book_id: Uuid, #[props(default = false)] is_embed: bool) -> El
                                             let width = bitmap.width() as u32;
                                             let height = bitmap.height() as u32;
                                             let rgba = bitmap.as_rgba_bytes();
-                                            if let Some(window) = web_sys::window() {
-                                                if let Some(doc) = window.document() {
-                                                    if let Some(el) = doc.get_element_by_id("pdfium-canvas") {
-                                                        if let Ok(canvas) = el.dyn_into::<HtmlCanvasElement>() {
-                                                            canvas.set_width(width);
-                                                            canvas.set_height(height);
-                                                            if let Ok(Some(ctx_obj)) = canvas.get_context("2d") {
-                                                                if let Ok(ctx) = ctx_obj.dyn_into::<CanvasRenderingContext2d>() {
-                                                                    if let Ok(img) = ImageData::new_with_u8_clamped_array_and_sh(
-                                                                        Clamped(rgba.as_slice()),
-                                                                        width,
-                                                                        height,
-                                                                    ) {
-                                                                        let _ = ctx.put_image_data(&img, 0, 0);
-                                                                        status_message.set("Halaman siap dibaca".to_string());
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
+                                            canvas.set_width(width);
+                                            canvas.set_height(height);
+                                            if let Ok(Some(ctx_obj)) = canvas.get_context("2d") {
+                                                if let Ok(ctx) = ctx_obj.dyn_into::<CanvasRenderingContext2d>() {
+                                                    if let Ok(img) = ImageData::new_with_u8_clamped_array_and_sh(
+                                                        Clamped(rgba.as_slice()),
+                                                        width,
+                                                        height,
+                                                    ) {
+                                                        let _ = ctx.put_image_data(&img, 0, 0);
+                                                        status_message.set("Halaman siap dibaca".to_string());
                                                     }
                                                 }
                                             }
@@ -441,6 +526,7 @@ pub fn ReaderView(book_id: Uuid, #[props(default = false)] is_embed: bool) -> El
     let swipe_flip = trigger_page_flip.clone();
     use_effect(move || {
         let _ = use_canvas_pdfium();
+        let _ = canvas_mounted();
         if touch_listeners_setup.borrow().is_some() {
             return;
         }
@@ -704,6 +790,7 @@ pub fn ReaderView(book_id: Uuid, #[props(default = false)] is_embed: bool) -> El
                             ),
                             canvas {
                                 id: "pdfium-canvas",
+                                onmounted: move |_| canvas_mounted.set(true),
                                 class: "w-full h-auto object-fill lg:w-auto lg:max-w-full lg:max-h-full bg-stone-800 shadow-2xl cursor-grab active:cursor-grabbing rounded-sm",
                                 width: "1200",
                                 height: "1600",
@@ -712,20 +799,41 @@ pub fn ReaderView(book_id: Uuid, #[props(default = false)] is_embed: bool) -> El
                     }
                 } else if let Some(Some(book)) = &*book_res.read() {
                     if !book.pdf_url.trim().is_empty() {
-                        div { class: "w-full max-w-5xl space-y-3",
-                            iframe {
-                                src: "{book.pdf_url}",
-                                title: "{book.title}",
-                                class: "w-full h-[76dvh] rounded-2xl bg-white shadow-2xl border border-white/15",
+                        div { class: "w-full max-w-4xl space-y-4",
+                            div { class: "rounded-2xl bg-stone-900/90 border border-amber-500/40 p-6 sm:p-8 shadow-2xl space-y-4",
+                                div { class: "space-y-1.5",
+                                    h2 { class: "font-serif text-xl sm:text-2xl font-bold text-amber-200",
+                                        "Mode Flipbook PDFium WASM Tidak Aktif"
+                                    }
+                                    p { class: "text-xs sm:text-sm text-stone-300 leading-relaxed",
+                                        "{pdfium_error().unwrap_or_else(|| status_message())}"
+                                    }
+                                }
+                                div { class: "flex flex-wrap items-center gap-3 pt-1",
+                                    a {
+                                        href: "{book.pdf_url}",
+                                        target: "_blank",
+                                        rel: "noopener noreferrer",
+                                        class: "inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-xs font-semibold text-white transition-colors cursor-pointer",
+                                        "Buka PDF di Tab Baru"
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        onclick: move |_| show_debug_iframe.set(!show_debug_iframe()),
+                                        class: "inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-stone-800 hover:bg-stone-700 border border-white/15 text-xs font-medium text-stone-200 transition-colors cursor-pointer",
+                                        if show_debug_iframe() {
+                                            "Sembunyikan Fallback Iframe (Mode Debug)"
+                                        } else {
+                                            "Tampilkan Fallback Iframe (Mode Debug)"
+                                        }
+                                    }
+                                }
                             }
-                            div { class: "flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-xl bg-stone-900/80 border border-white/10 text-xs text-stone-300",
-                                span { "{book.title} — {book.author}" }
-                                a {
-                                    href: "{book.pdf_url}",
-                                    target: "_blank",
-                                    rel: "noopener noreferrer",
-                                    class: "font-semibold text-amber-300 hover:text-amber-200 underline",
-                                    "Buka PDF di Tab Baru"
+                            if show_debug_iframe() {
+                                iframe {
+                                    src: "{book.pdf_url}",
+                                    title: "{book.title}",
+                                    class: "w-full h-[72dvh] rounded-2xl bg-white shadow-2xl border border-white/15",
                                 }
                             }
                         }
