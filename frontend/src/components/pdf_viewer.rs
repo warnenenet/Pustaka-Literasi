@@ -139,16 +139,8 @@ async fn bind_pdfium_wasm_once() -> Result<(), String> {
             });
             Ok(())
         }
-        Err(PdfiumError::PdfiumLibraryBindingsAlreadyInitialized) => {
-            if PDFIUM_SINGLETON.with(|c| c.borrow().is_some()) {
-                Ok(())
-            } else {
-                Err("PDFium WASM bindings sudah terpakai tetapi instance singleton kosong.".to_string())
-            }
-        }
-        Err(err) => Err(format!(
-            "PDFium WASM gagal dimuat — cek /pdfium.wasm ({:?})",
-            err
+        Err(e) => Err(format!(
+            "Gagal memuat PDFium WASM — cek /pdfium.wasm ({e:?})"
         )),
     }
 }
@@ -213,7 +205,7 @@ pub fn ReaderView(book_id: Uuid, #[props(default = false)] is_embed: bool) -> El
 
     // Simpan reference SpeechSynthesis & closure utterance aktif di use_hook agar tidak di-drop saat speak()
     let tts_synth: Rc<Option<SpeechSynthesis>> =
-        use_hook(|| web_sys::window().and_then(|w| w.speech_synthesis().ok()));
+        use_hook(|| Rc::new(web_sys::window().and_then(|w| w.speech_synthesis().ok())));
     let active_tts: ActiveTtsHolder = use_hook(|| Rc::new(RefCell::new(None)));
 
     let tts_synth_drop = tts_synth.clone();
