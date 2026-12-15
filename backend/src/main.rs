@@ -14,7 +14,7 @@ use handlers::{
         auth_login, auth_setup, auth_status, ensure_super_admin_exists, require_admin_middleware,
         reset_system_handler, AdminAppState,
     },
-    scraper::admin_scrape_metadata,
+    scraper::{admin_scrape_metadata, get_scrape_status},
 };
 use jsonwebtoken::{decode, DecodingKey, Validation};
 use rand::RngCore;
@@ -26,7 +26,8 @@ use shared::{
     LmsSyncUsersResponse, LoanRecord, PhysicalBook, ReservationRecord,
 };
 use sqlx::{postgres::PgPoolOptions, Row};
-use std::{net::SocketAddr, sync::Arc};
+use std::{collections::HashMap, net::SocketAddr, sync::Arc};
+use tokio::sync::RwLock;
 use tower_http::{
     cors::{Any, CorsLayer},
     services::{ServeDir, ServeFile},
@@ -142,12 +143,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         http_client: reqwest::Client::builder()
             .user_agent("PustakaTerpaduBot/1.0")
             .build()?,
+        scrape_jobs: Arc::new(RwLock::new(HashMap::new())),
     });
 
     let admin_routes = Router::new()
         .route("/books", post(create_digital_book))
         .route("/books/:id", delete(delete_digital_book))
         .route("/scrape", post(admin_scrape_metadata))
+        .route("/scrape/status/:job_id", get(get_scrape_status))
         .route("/reset-system", post(reset_system_handler))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),

@@ -14,14 +14,28 @@ use jsonwebtoken::{decode, encode, DecodingKey, EncodingKey, Header, Validation}
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
+use tokio::sync::RwLock;
 use uuid::Uuid;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ScrapeJobStatus {
+    pub job_id: Uuid,
+    pub target_url: String,
+    pub status: String,
+    pub added_count: usize,
+    pub books_found: usize,
+    pub message: String,
+    pub books: Vec<shared::DigitalBook>,
+    pub updated_at: chrono::DateTime<Utc>,
+}
 
 #[derive(Clone)]
 pub struct AdminAppState {
     pub pool: PgPool,
     pub jwt_secret: String,
     pub http_client: reqwest::Client,
+    pub scrape_jobs: Arc<RwLock<HashMap<Uuid, ScrapeJobStatus>>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

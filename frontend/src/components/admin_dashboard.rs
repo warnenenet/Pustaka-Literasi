@@ -654,13 +654,53 @@ pub fn AdminDashboard() -> Element {
                                         .await;
                                     match res {
                                         Ok(resp) => {
+                                            let status_code = resp.status();
                                             let data = resp.json::<serde_json::Value>().await.ok();
-                                            let msg = data
+                                            let initial_msg = data
                                                 .as_ref()
                                                 .and_then(|v| v.get("message").or_else(|| v.get("error")).and_then(|s| s.as_str()))
-                                                .unwrap_or("Proses scraping selesai.")
+                                                .unwrap_or("Proses scraping berjalan.")
                                                 .to_string();
-                                            scrape_status.set(Some(msg));
+                                            scrape_status.set(Some(initial_msg));
+
+                                            let status_url = data
+                                                .as_ref()
+                                                .and_then(|v| v.get("status_url").and_then(|s| s.as_str()))
+                                                .map(String::from);
+
+                                            if status_code == 202 {
+                                                if let Some(poll_url) = status_url {
+                                                    for _ in 0..90 {
+                                                        gloo_timers::future::TimeoutFuture::new(1500).await;
+                                                        let Ok(poll_resp) = Request::get(&poll_url)
+                                                            .header("Authorization", &format!("Bearer {}", token))
+                                                            .send()
+                                                            .await
+                                                        else {
+                                                            continue;
+                                                        };
+                                                        if poll_resp.status() == 404 {
+                                                            break;
+                                                        }
+                                                        if !poll_resp.ok() {
+                                                            continue;
+                                                        }
+                                                        let Some(job) = poll_resp.json::<serde_json::Value>().await.ok() else {
+                                                            continue;
+                                                        };
+                                                        let job_status = job
+                                                            .get("status")
+                                                            .and_then(|s| s.as_str())
+                                                            .unwrap_or("running");
+                                                        if let Some(msg) = job.get("message").and_then(|s| s.as_str()) {
+                                                            scrape_status.set(Some(msg.to_string()));
+                                                        }
+                                                        if job_status == "completed" || job_status == "failed" {
+                                                            break;
+                                                        }
+                                                    }
+                                                }
+                                            }
                                             admin_refresh.set(admin_refresh() + 1);
                                         }
                                         Err(_) => {
