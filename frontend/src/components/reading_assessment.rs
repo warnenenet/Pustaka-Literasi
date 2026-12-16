@@ -378,7 +378,7 @@ pub fn ReadingAssessment(
         .to_string();
 
     rsx! {
-        div { class: "mb-2.5 bg-stone-950/95 backdrop-blur-md border border-white/15 rounded-2xl p-3.5 text-stone-100 shadow-2xl space-y-3",
+        div { class: "bg-stone-950/95 backdrop-blur-md border border-white/15 rounded-2xl p-3.5 text-stone-100 shadow-2xl space-y-3",
             div { class: "flex items-center justify-between gap-2",
                 div {
                     p { class: "text-xs font-bold text-amber-300 uppercase tracking-wide",

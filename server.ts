@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import dns from 'node:dns/promises';
+import fs from 'node:fs';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
@@ -31,11 +32,34 @@ import {
   type ReservationRecord,
   type TtsSectionStyleKey,
 } from './src/lib/libraryLogic';
+import { parseSibiDummyDataset } from './src/lib/sibiDummyScrape';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = Number(process.env.PORT || 3000);
+function resolveServerPort(): number {
+  const argv = process.argv.slice(2);
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--port' && argv[i + 1]) {
+      const parsed = Number(argv[i + 1]);
+      if (Number.isInteger(parsed) && parsed > 0) return parsed;
+    } else if (arg.startsWith('--port=')) {
+      const parsed = Number(arg.slice('--port='.length));
+      if (Number.isInteger(parsed) && parsed > 0) return parsed;
+    }
+  }
+  const envPort = process.env.PORT?.trim();
+  const nginxPort = process.env.NGINX_PORT?.trim();
+  if (envPort && envPort !== nginxPort) {
+    const parsed = Number(envPort);
+    if (Number.isInteger(parsed) && parsed > 0) return parsed;
+  }
+  const defaultPort = Number(process.env.DEFAULT_APP_PORT || 3000);
+  return Number.isInteger(defaultPort) && defaultPort > 0 ? defaultPort : 3000;
+}
+
+const PORT = resolveServerPort();
 const TODAY_ISO = new Date().toISOString().slice(0, 10);
 const JWT_SECRET = process.env.JWT_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
 const ENV_ADMIN_PASSCODE = process.env.ADMIN_PASSCODE?.trim() || '';
@@ -1291,20 +1315,22 @@ async function startServer() {
   });
 
   app.post('/api/admin/scrape', requireStaffRoleMiddleware(['admin', 'librarian']), async (req, res) => {
-    const { url, sampleHtml, maxBooks } = req.body as {
+    const { url, sampleHtml, maxBooks, useDummy } = req.body as {
       url?: string;
       sampleHtml?: string;
       maxBooks?: number;
+      useDummy?: boolean;
     };
-    if (!url || !url.trim()) {
+    const isDummyMode = Boolean(useDummy) || url?.trim() === 'dummy://kemendikdasmen';
+    if (!isDummyMode && (!url || !url.trim())) {
       res.status(400).json({ error: 'URL sumber metadata wajib diisi.' });
       return;
     }
 
-    const cleanUrl = url.trim();
+    const cleanUrl = (url || 'https://buku.kemendikdasmen.go.id/katalog/').trim();
     const limit = Math.min(20, Math.max(1, Number(maxBooks || 12)));
 
-    if (!sampleHtml && !isSafePublicHttpUrlSyntax(cleanUrl)) {
+    if (!isDummyMode && !sampleHtml && !isSafePublicHttpUrlSyntax(cleanUrl)) {
       res.status(400).json({
         error: 'URL harus menggunakan http:// atau https:// publik yang valid.',
       });
@@ -1312,6 +1338,41 @@ async function startServer() {
     }
 
     try {
+      // 0. Dummy scrape dataset harvested from https://buku.kemendikdasmen.go.id/
+      if (isDummyMode) {
+        const fixturePath = path.resolve(__dirname, 'shared/kemendikdasmen_dummy_scrape.json');
+        const rawJson = fs.readFileSync(fixturePath, 'utf8');
+        const dataset = parseSibiDummyDataset(JSON.parse(rawJson), limit);
+        const addedBooks: DigitalBook[] = [];
+        let skippedCount = 0;
+
+        dataset.books.forEach((parsed, idx) => {
+          const candidate = makeBookRecord(parsed, parsed.sourceUrl, digitalBooks.length + idx);
+          const outcome = addBookIfNew(candidate);
+          if (outcome.added) {
+            addedBooks.push(outcome.book);
+          } else {
+            skippedCount += 1;
+          }
+        });
+
+        const pdfCount = addedBooks.filter((b) => Boolean(b.pdfUrl)).length;
+        const primaryBook = addedBooks[0] || digitalBooks[0];
+        res.status(addedBooks.length > 0 ? 201 : 200).json({
+          mode: 'dummy',
+          addedCount: addedBooks.length,
+          skippedCount,
+          pdfCount,
+          book: primaryBook,
+          books: addedBooks,
+          message:
+            addedBooks.length > 0
+              ? `Dummy scrape Kemendikdasmen selesai: ${addedBooks.length} buku (${pdfCount} PDF) dimuat ke rak digital${skippedCount > 0 ? `, ${skippedCount} sudah ada` : ''}.`
+              : `Semua ${skippedCount} buku dari dataset dummy scrape Kemendikdasmen sudah ada di rak digital.`,
+        });
+        return;
+      }
+
       // 1. Offline / custom sampleHtml branch
       if (sampleHtml?.trim()) {
         const extracted = extractMetadataFromHtml(sampleHtml.trim(), cleanUrl);
@@ -1913,11 +1974,25 @@ async function startServer() {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   } else {
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
+    const vitePromise = createViteServer({
+      server: {
+        middlewareMode: true,
+        hmr: process.env.DISABLE_HMR === 'true' ? false : undefined,
+      },
       appType: 'spa',
     });
-    app.use(vite.middlewares);
+    vitePromise.catch((err) => {
+      console.error('Gagal menginisialisasi Vite middleware:', err);
+      process.exit(1);
+    });
+    app.use(async (req, res, next) => {
+      try {
+        const vite = await vitePromise;
+        vite.middlewares(req, res, next);
+      } catch (err) {
+        next(err);
+      }
+    });
   }
 
   app.listen(PORT, '0.0.0.0', () => {

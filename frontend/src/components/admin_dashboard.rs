@@ -1492,6 +1492,92 @@ pub fn AdminDashboard() -> Element {
                                         "Katalog SIBI"
                                     }
                                     button {
+                                        r#type: "button",
+                                        disabled: scraping(),
+                                        onclick: move |_| {
+                                            let url_val = "https://buku.kemendikdasmen.go.id/katalog/".to_string();
+                                            scrape_url.set(url_val.clone());
+                                            let Some(token) = auth_token() else { return; };
+                                            scraping.set(true);
+                                            scrape_status.set(None);
+                                            scrape_ok.set(true);
+                                            spawn(async move {
+                                                let res = Request::post("/api/admin/scrape")
+                                                    .header("Authorization", &format!("Bearer {}", token))
+                                                    .json(&serde_json::json!({ "url": url_val, "use_dummy": true }))
+                                                    .unwrap()
+                                                    .send()
+                                                    .await;
+                                                match res {
+                                                    Ok(resp) => {
+                                                        let status_code = resp.status();
+                                                        let is_http_ok = resp.ok();
+                                                        let data = resp.json::<serde_json::Value>().await.ok();
+                                                        let initial_msg = data
+                                                            .as_ref()
+                                                            .and_then(|v| {
+                                                                v.get("message")
+                                                                    .or_else(|| v.get("error"))
+                                                                    .and_then(|s| s.as_str())
+                                                            })
+                                                            .unwrap_or("Memuat dataset dummy scrape SIBI.")
+                                                            .to_string();
+                                                        scrape_ok.set(is_http_ok);
+                                                        scrape_status.set(Some(initial_msg));
+
+                                                        let status_url = data
+                                                            .as_ref()
+                                                            .and_then(|v| v.get("status_url").and_then(|s| s.as_str()))
+                                                            .map(String::from);
+
+                                                        if status_code == 202 {
+                                                            if let Some(poll_url) = status_url {
+                                                                for _ in 0..30 {
+                                                                    gloo_timers::future::TimeoutFuture::new(500).await;
+                                                                    let Ok(poll_resp) = Request::get(&poll_url)
+                                                                        .header("Authorization", &format!("Bearer {}", token))
+                                                                        .send()
+                                                                        .await
+                                                                    else {
+                                                                        continue;
+                                                                    };
+                                                                    if poll_resp.status() == 404 {
+                                                                        break;
+                                                                    }
+                                                                    if !poll_resp.ok() {
+                                                                        continue;
+                                                                    }
+                                                                    let Some(job) = poll_resp.json::<serde_json::Value>().await.ok() else {
+                                                                        continue;
+                                                                    };
+                                                                    let job_status = job
+                                                                        .get("status")
+                                                                        .and_then(|s| s.as_str())
+                                                                        .unwrap_or("running");
+                                                                    if let Some(msg) = job.get("message").and_then(|s| s.as_str()) {
+                                                                        scrape_ok.set(job_status != "failed");
+                                                                        scrape_status.set(Some(msg.to_string()));
+                                                                    }
+                                                                    if job_status == "completed" || job_status == "failed" {
+                                                                        break;
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                        admin_refresh.set(admin_refresh() + 1);
+                                                    }
+                                                    Err(_) => {
+                                                        scrape_ok.set(false);
+                                                        scrape_status.set(Some("Gagal memuat dummy scrape SIBI.".to_string()));
+                                                    }
+                                                }
+                                                scraping.set(false);
+                                            });
+                                        },
+                                        class: "px-3 py-1.5 text-xs font-semibold bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 rounded-lg disabled:opacity-50 cursor-pointer whitespace-nowrap",
+                                        "Dummy Scrape SIBI"
+                                    }
+                                    button {
                                         r#type: "submit",
                                         disabled: scraping(),
                                         class: "px-3.5 py-1.5 text-xs font-bold bg-teal-800 hover:bg-teal-900 text-white rounded-lg disabled:opacity-50 cursor-pointer whitespace-nowrap",

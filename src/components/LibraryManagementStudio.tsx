@@ -68,7 +68,7 @@ interface LibraryManagementStudioProps {
   onDeleteDigitalBook: (id: string) => Promise<void>;
   onCheckSingleHealth: (id: string) => Promise<void>;
   onCheckAllHealth: () => Promise<{ checkedCount: number; validCount: number; brokenCount: number } | null>;
-  onScrapeBook: (url: string) => Promise<{ ok: boolean; message: string }>;
+  onScrapeBook: (url: string, options?: { useDummy?: boolean }) => Promise<{ ok: boolean; message: string }>;
   // Circulation Handlers
   onCreateLoan: (payload: {
     userId: string;
@@ -508,6 +508,19 @@ export function LibraryManagementStudio({
     setScraping(true);
     setScrapeResult(null);
     const res = await onScrapeBook(scrapeUrl.trim());
+    setScraping(false);
+    setScrapeResult({ ok: res.ok, text: res.message });
+    if (res.ok) {
+      await onRefreshAll();
+    }
+  }
+
+  async function handleDummyScrape() {
+    const target = 'https://buku.kemendikdasmen.go.id/katalog/';
+    setScrapeUrl(target);
+    setScraping(true);
+    setScrapeResult(null);
+    const res = await onScrapeBook(target, { useDummy: true });
     setScraping(false);
     setScrapeResult({ ok: res.ok, text: res.message });
     if (res.ok) {
@@ -1077,6 +1090,14 @@ export function LibraryManagementStudio({
                   className="px-2.5 py-1.5 text-[11px] font-medium bg-stone-100 hover:bg-stone-200 text-stone-700 rounded-lg cursor-pointer"
                 >
                   Katalog SIBI
+                </button>
+                <button
+                  type="button"
+                  disabled={scraping}
+                  onClick={handleDummyScrape}
+                  className="px-3 py-1.5 text-xs font-semibold bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 rounded-lg disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                >
+                  Dummy Scrape SIBI
                 </button>
                 <button
                   type="submit"

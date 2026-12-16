@@ -161,6 +161,21 @@ async fn update_job_status(
     }
 }
 
+const DUMMY_SIBI_JSON: &str = include_str!("../../../shared/kemendikdasmen_dummy_scrape.json");
+
+fn load_dummy_sibi_books() -> Vec<BookMetadata> {
+    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(DUMMY_SIBI_JSON) else {
+        return Vec::new();
+    };
+    let Some(items) = parsed.get("results").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| crawler::parse_sibi_record_json(item, "https://buku.kemendikdasmen.go.id"))
+        .collect()
+}
+
 /// POST /api/admin/scrape
 /// Validates target URL, spawns a background Recursive Domain Crawler job,
 /// and returns `202 Accepted` immediately with `job_id` + polling URL.
@@ -168,19 +183,24 @@ pub async fn admin_scrape_metadata(
     State(state): State<Arc<AdminAppState>>,
     Json(payload): Json<ScrapeMetadataRequest>,
 ) -> Result<(StatusCode, Json<ScrapeAcceptedResponse>), (StatusCode, Json<serde_json::Value>)> {
-    let start_url = crawler::validate_safe_public_url(&payload.url)
-        .await
-        .map_err(|err| {
-            let status = if err.contains("diblokir") {
-                StatusCode::FORBIDDEN
-            } else {
-                StatusCode::BAD_REQUEST
-            };
-            (status, Json(serde_json::json!({ "error": err })))
-        })?;
+    let target_url = if payload.use_dummy {
+        "https://buku.kemendikdasmen.go.id/katalog/".to_string()
+    } else {
+        let start_url = crawler::validate_safe_public_url(&payload.url)
+            .await
+            .map_err(|err| {
+                let status = if err.contains("diblokir") {
+                    StatusCode::FORBIDDEN
+                } else {
+                    StatusCode::BAD_REQUEST
+                };
+                (status, Json(serde_json::json!({ "error": err })))
+            })?;
+        start_url.to_string()
+    };
 
     let job_id = Uuid::new_v4();
-    let target_url = start_url.to_string();
+    let use_dummy = payload.use_dummy;
 
     {
         let mut jobs = state.scrape_jobs.write().await;
@@ -203,7 +223,11 @@ pub async fn admin_scrape_metadata(
                 status: "running".to_string(),
                 added_count: 0,
                 books_found: 0,
-                message: format!("Sedang merayapi domain {}...", start_url.host_str().unwrap_or("")),
+                message: if use_dummy {
+                    "Memuat dataset dummy scrape Kemendikdasmen...".to_string()
+                } else {
+                    format!("Sedang merayapi domain {}...", target_url)
+                },
                 books: Vec::new(),
                 updated_at: Utc::now(),
             },
@@ -213,7 +237,12 @@ pub async fn admin_scrape_metadata(
     let bg_state = state.clone();
     let bg_target = target_url.clone();
     tokio::spawn(async move {
-        match crawler::crawl(&bg_state.http_client, &bg_target, MAX_CRAWL_DEPTH).await {
+        let crawl_result = if use_dummy {
+            Ok(load_dummy_sibi_books())
+        } else {
+            crawler::crawl(&bg_state.http_client, &bg_target, MAX_CRAWL_DEPTH).await
+        };
+        match crawl_result {
             Ok(found_books) => {
                 let books_found = found_books.len();
                 if books_found == 0 {

@@ -270,7 +270,10 @@ export default function App() {
     await fetchCirculationData();
   }
 
-  async function handleScrapeBook(url: string): Promise<{ ok: boolean; message: string }> {
+  async function handleScrapeBook(
+    url: string,
+    options?: { useDummy?: boolean },
+  ): Promise<{ ok: boolean; message: string }> {
     if (!authToken) {
       navigate('/login');
       return {
@@ -281,7 +284,7 @@ export default function App() {
     const res = await fetch('/api/admin/scrape', {
       method: 'POST',
       headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ url }),
+      body: JSON.stringify({ url, useDummy: Boolean(options?.useDummy) }),
     });
     const data = (await res.json().catch(() => ({}))) as {
       error?: string;

@@ -70,6 +70,8 @@ pub struct CreateReservationRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScrapeMetadataRequest {
     pub url: String,
+    #[serde(default)]
+    pub use_dummy: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
