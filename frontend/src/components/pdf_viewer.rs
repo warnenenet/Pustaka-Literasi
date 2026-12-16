@@ -33,6 +33,11 @@ enum PdfFetchState {
     Failed,
 }
 
+struct RenderedPageInfo {
+    text: String,
+    total_pages: u16,
+}
+
 fn stop_tts_sync(synth_opt: &Option<SpeechSynthesis>, holder: &ActiveTtsHolder) {
     if let Some((utterance, _end_cb, _err_cb)) = holder.borrow_mut().take() {
         utterance.set_onend(None);
@@ -285,12 +290,138 @@ fn apply_metadata_text(
     }
 }
 
+fn render_pdf_page_to_canvas(
+    bytes: &[u8],
+    page_index: u16,
+    canvas_id: &str,
+) -> Result<RenderedPageInfo, String> {
+    PDFIUM_SINGLETON.with(|cell| {
+        let guard = cell.borrow();
+        let pdfium = guard
+            .as_ref()
+            .ok_or_else(|| "Mesin PDFium WASM belum terikat.".to_string())?;
+
+        let canvas = web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.get_element_by_id(canvas_id))
+            .and_then(|el| el.dyn_into::<HtmlCanvasElement>().ok())
+            .ok_or_else(|| "Elemen kanvas PDF tidak ditemukan.".to_string())?;
+
+        let document = pdfium
+            .load_pdf_from_byte_slice(bytes, None)
+            .map_err(|_| "Berkas PDF tidak valid atau rusak.".to_string())?;
+
+        let count = document.pages().len().max(1);
+        if page_index >= count {
+            return Err("Halaman di luar batas dokumen.".to_string());
+        }
+
+        let page = document
+            .pages()
+            .get(page_index)
+            .map_err(|_| "Halaman PDF tidak dapat dibuka.".to_string())?;
+
+        let text = page.text().map(|t| t.all()).unwrap_or_default();
+
+        let viewport_w = web_sys::window()
+            .and_then(|w| w.inner_width().ok())
+            .and_then(|v| v.as_f64())
+            .unwrap_or(720.0);
+        let config = if viewport_w >= 900.0 {
+            PdfRenderConfig::new()
+                .set_target_width(1800)
+                .set_maximum_height(2200)
+        } else {
+            PdfRenderConfig::new()
+                .set_target_width(1440)
+                .set_maximum_height(2200)
+        };
+
+        let bitmap = page
+            .render_with_config(&config)
+            .map_err(|_| "Gagal merender halaman PDF.".to_string())?;
+
+        let width = bitmap.width() as u32;
+        let height = bitmap.height() as u32;
+        let rgba = bitmap.as_rgba_bytes();
+
+        if canvas.width() != width {
+            canvas.set_width(width);
+        }
+        if canvas.height() != height {
+            canvas.set_height(height);
+        }
+
+        let ctx_obj = canvas
+            .get_context("2d")
+            .map_err(|_| "Konteks 2D kanvas tidak tersedia.".to_string())?
+            .ok_or_else(|| "Konteks 2D kanvas kosong.".to_string())?;
+        let ctx = ctx_obj
+            .dyn_into::<CanvasRenderingContext2d>()
+            .map_err(|_| "Gagal mengakses konteks 2D kanvas.".to_string())?;
+        let img = ImageData::new_with_u8_clamped_array_and_sh(
+            Clamped(rgba.as_slice()),
+            width,
+            height,
+        )
+        .map_err(|_| "Gagal membuat ImageData kanvas.".to_string())?;
+        ctx.put_image_data(&img, 0, 0)
+            .map_err(|_| "Gagal menulis piksel halaman ke kanvas.".to_string())?;
+
+        Ok(RenderedPageInfo {
+            text,
+            total_pages: count,
+        })
+    })
+}
+
+fn copy_canvas_frame(src_id: &str, dst_id: &str) -> bool {
+    let Some(doc) = web_sys::window().and_then(|w| w.document()) else {
+        return false;
+    };
+    let Some(src) = doc
+        .get_element_by_id(src_id)
+        .and_then(|el| el.dyn_into::<HtmlCanvasElement>().ok())
+    else {
+        return false;
+    };
+    let Some(dst) = doc
+        .get_element_by_id(dst_id)
+        .and_then(|el| el.dyn_into::<HtmlCanvasElement>().ok())
+    else {
+        return false;
+    };
+
+    let w = src.width();
+    let h = src.height();
+    if w == 0 || h == 0 {
+        return false;
+    }
+    if dst.width() != w {
+        dst.set_width(w);
+    }
+    if dst.height() != h {
+        dst.set_height(h);
+    }
+    if let Ok(Some(ctx_obj)) = dst.get_context("2d") {
+        if let Ok(ctx) = ctx_obj.dyn_into::<CanvasRenderingContext2d>() {
+            return ctx
+                .draw_image_with_html_canvas_element(&src, 0.0, 0.0)
+                .is_ok();
+        }
+    }
+    false
+}
+
 #[component]
 pub fn ReaderView(book_id: Uuid, #[props(default = false)] is_embed: bool) -> Element {
     let mut active_page = use_signal(|| 0_u16);
     let mut total_pages = use_signal(|| 1_u16);
     let mut is_flipping = use_signal(|| false);
+    let mut flip_turning = use_signal(|| false);
     let mut flip_forward = use_signal(|| true);
+    let mut curl_shadow_peak = use_signal(|| false);
+    let mut flip_toast = use_signal(|| None::<String>);
     let mut extracted_text = use_signal(String::new);
     let mut is_speaking = use_signal(|| false);
     let mut tts_voice_warning = use_signal(|| None::<String>);
@@ -364,9 +495,10 @@ pub fn ReaderView(book_id: Uuid, #[props(default = false)] is_embed: bool) -> El
         }
     });
 
-    // Render halaman aktif dari singleton Pdfium WASM
+    // Render halaman awal ke kanvas aktif (`page-turning` + salin ke `page-under` agar ukuran kotak sinkron).
+    // Transisi antar halaman ditangani langsung oleh `trigger_page_flip` agar bebas kedipan.
     use_effect(move || {
-        let page_index = active_page();
+        let _ = retry_nonce();
         let ready_state = pdfium_ready();
         let is_canvas_mounted = canvas_mounted();
         let book_state = book_res.read().clone();
@@ -438,129 +570,112 @@ pub fn ReaderView(book_id: Uuid, #[props(default = false)] is_embed: bool) -> El
                     is_rendering.set(true);
                     return;
                 }
-
-                PDFIUM_SINGLETON.with(|cell| {
-                    let guard = cell.borrow();
-                    let Some(pdfium) = guard.as_ref() else {
-                        reader_error.set(Some(
-                            "Mesin PDFium WASM belum terikat.".to_string(),
-                        ));
-                        is_rendering.set(false);
-                        return;
-                    };
-
-                    let Some(canvas) = web_sys::window()
-                        .and_then(|w| w.document())
-                        .and_then(|d| d.get_element_by_id("pdfium-canvas"))
-                        .and_then(|el| el.dyn_into::<HtmlCanvasElement>().ok())
-                    else {
-                        is_rendering.set(true);
-                        return;
-                    };
-
-                    match pdfium.load_pdf_from_byte_slice(&bytes, None) {
-                        Ok(document) => {
-                            let count = document.pages().len().max(1);
-                            if *total_pages.peek() != count {
-                                total_pages.set(count);
-                            }
-                            let clamped_index = page_index.min(count.saturating_sub(1));
-                            match document.pages().get(clamped_index) {
-                                Ok(page) => {
-                                    let text = page.text().map(|t| t.all()).unwrap_or_default();
-                                    extracted_text.set(text);
-
-                                    let viewport_w = web_sys::window()
-                                        .and_then(|w| w.inner_width().ok())
-                                        .and_then(|v| v.as_f64())
-                                        .unwrap_or(720.0);
-                                    let config = if viewport_w >= 900.0 {
-                                        PdfRenderConfig::new()
-                                            .set_target_width(1800)
-                                            .set_maximum_height(2200)
-                                    } else {
-                                        PdfRenderConfig::new()
-                                            .set_target_width(1440)
-                                            .set_maximum_height(2200)
-                                    };
-
-                                    match page.render_with_config(&config) {
-                                        Ok(bitmap) => {
-                                            let width = bitmap.width() as u32;
-                                            let height = bitmap.height() as u32;
-                                            let rgba = bitmap.as_rgba_bytes();
-                                            if canvas.width() != width {
-                                                canvas.set_width(width);
-                                            }
-                                            if canvas.height() != height {
-                                                canvas.set_height(height);
-                                            }
-                                            if let Ok(Some(ctx_obj)) = canvas.get_context("2d") {
-                                                if let Ok(ctx) = ctx_obj.dyn_into::<CanvasRenderingContext2d>() {
-                                                    if let Ok(img) = ImageData::new_with_u8_clamped_array_and_sh(
-                                                        Clamped(rgba.as_slice()),
-                                                        width,
-                                                        height,
-                                                    ) {
-                                                        let _ = ctx.put_image_data(&img, 0, 0);
-                                                        reader_error.set(None);
-                                                        has_rendered_once.set(true);
-                                                        status_message.set("Halaman siap dibaca".to_string());
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        Err(_) => {
-                                            reader_error.set(Some(
-                                                "Gagal merender halaman PDF.".to_string(),
-                                            ));
-                                        }
-                                    }
-                                }
-                                Err(_) => {
-                                    reader_error.set(Some(
-                                        "Halaman PDF tidak dapat dibuka.".to_string(),
-                                    ));
-                                }
-                            }
+                if *is_flipping.peek() {
+                    return;
+                }
+                let page_index = *active_page.peek();
+                match render_pdf_page_to_canvas(&bytes, page_index, "page-turning") {
+                    Ok(info) => {
+                        let _ = copy_canvas_frame("page-turning", "page-under");
+                        let clamped = page_index.min(info.total_pages.saturating_sub(1));
+                        if clamped != page_index {
+                            active_page.set(clamped);
                         }
-                        Err(_) => {
-                            reader_error.set(Some(
-                                "Berkas PDF tidak valid atau rusak.".to_string(),
-                            ));
+                        if *total_pages.peek() != info.total_pages {
+                            total_pages.set(info.total_pages);
                         }
+                        extracted_text.set(info.text);
+                        reader_error.set(None);
+                        has_rendered_once.set(true);
+                        status_message.set("Halaman siap dibaca".to_string());
                     }
-                    is_rendering.set(false);
-                });
+                    Err(err_msg) => {
+                        reader_error.set(Some(err_msg));
+                    }
+                }
+                is_rendering.set(false);
             }
         }
     });
 
-    // Helper animasi flipbook CSS 3D (~800ms total: 400ms putar, render halaman baru, 400ms kembali)
+    // Helper animasi flipbook dua lapis kanvas (Paper Page Turn 850ms)
     let trigger_page_flip = {
         let synth_ref = tts_synth.clone();
         let holder_ref = active_tts.clone();
         move |target_page: u16| {
             let current = *active_page.peek();
-            if *is_flipping.peek() || target_page == current {
+            let max_pages = *total_pages.peek();
+            if *is_flipping.peek() || target_page == current || target_page >= max_pages {
                 return;
             }
+
             if *is_speaking.peek() {
                 stop_tts_sync(&synth_ref, &holder_ref);
                 is_speaking.set(false);
             }
-            flip_forward.set(target_page > current);
+
+            flip_toast.set(None);
             is_flipping.set(true);
+            flip_forward.set(target_page > current);
+            flip_turning.set(false);
+            curl_shadow_peak.set(false);
+
+            // Langkah 1 & 2: Render halaman tujuan ke `page-under` lebih dulu sebelum animasi berjalan.
+            let render_outcome = {
+                let bytes_guard = pdf_bytes_res.peek();
+                match &*bytes_guard {
+                    Some(PdfFetchState::Ready(bytes)) => {
+                        render_pdf_page_to_canvas(bytes, target_page, "page-under")
+                    }
+                    _ => Err("Dokumen PDF belum siap.".to_string()),
+                }
+            };
+
+            let info = match render_outcome {
+                Ok(info) => info,
+                Err(_) => {
+                    is_flipping.set(false);
+                    flip_toast.set(Some("Halaman tidak dapat dirender".to_string()));
+                    spawn_local(async move {
+                        TimeoutFuture::new(3000).await;
+                        if flip_toast.peek().as_deref() == Some("Halaman tidak dapat dirender") {
+                            flip_toast.set(None);
+                        }
+                    });
+                    return;
+                }
+            };
+
+            // Langkah 3-6: Pastikan frame `page-under` & orientasi awal berkomit di DOM,
+            // lalu putar `page-turning` 850ms, redupkan & kembalikan bayangan lengkung,
+            // dan setelah selesai salin `page-under` ke `page-turning` baru update `active_page`.
             spawn_local(async move {
-                TimeoutFuture::new(400).await;
+                TimeoutFuture::new(32).await;
+                flip_turning.set(true);
+                curl_shadow_peak.set(true);
+
+                TimeoutFuture::new(425).await;
+                curl_shadow_peak.set(false);
+
+                TimeoutFuture::new(430).await;
+                if !copy_canvas_frame("page-under", "page-turning") {
+                    let bytes_guard = pdf_bytes_res.peek();
+                    if let Some(PdfFetchState::Ready(bytes)) = &*bytes_guard {
+                        let _ = render_pdf_page_to_canvas(bytes, target_page, "page-turning");
+                    }
+                }
+                extracted_text.set(info.text);
+                if *total_pages.peek() != info.total_pages {
+                    total_pages.set(info.total_pages);
+                }
                 active_page.set(target_page);
-                TimeoutFuture::new(400).await;
+                flip_turning.set(false);
                 is_flipping.set(false);
             });
         }
     };
 
-    // Gesture Swipe Mobile (web-sys touchstart & touchend pada area <canvas>, threshold > 50px)
+    // Gesture Swipe Mobile (web-sys touchstart & touchend pada `page-turning`, threshold > 50px)
     let touch_listeners: Rc<
         RefCell<
             Option<(
@@ -580,7 +695,7 @@ pub fn ReaderView(book_id: Uuid, #[props(default = false)] is_embed: bool) -> El
         }
         if let Some(window) = web_sys::window() {
             if let Some(doc) = window.document() {
-                if let Some(el) = doc.get_element_by_id("pdfium-canvas") {
+                if let Some(el) = doc.get_element_by_id("page-turning") {
                     if let Ok(target) = el.dyn_into::<EventTarget>() {
                         let touch_start_x = Rc::new(Cell::new(None::<f64>));
                         let start_x_capture = touch_start_x.clone();
@@ -756,6 +871,46 @@ pub fn ReaderView(book_id: Uuid, #[props(default = false)] is_embed: bool) -> El
         .unwrap_or(false);
     let show_canvas_stage = reader_error().is_none() && !is_empty_pdf;
 
+    let leaf_class = {
+        let origin_cls = if flip_forward() {
+            "paper-turn-origin-left"
+        } else {
+            "paper-turn-origin-right"
+        };
+        let active_cls = if is_flipping() {
+            "paper-turn-active"
+        } else {
+            ""
+        };
+        let turn_cls = if is_flipping() && flip_turning() {
+            if flip_forward() {
+                "paper-turn-forward"
+            } else {
+                "paper-turn-backward"
+            }
+        } else {
+            ""
+        };
+        format!(
+            "absolute inset-0 z-10 paper-turn-leaf {} {} {}",
+            origin_cls, active_cls, turn_cls
+        )
+    };
+
+    let curl_shadow_class = {
+        let dir_cls = if flip_forward() {
+            "page-curl-shadow-forward"
+        } else {
+            "page-curl-shadow-backward"
+        };
+        let peak_cls = if curl_shadow_peak() {
+            "page-curl-shadow-peak"
+        } else {
+            ""
+        };
+        format!("page-curl-shadow {} {}", dir_cls, peak_cls)
+    };
+
     rsx! {
         div {
             class: "fixed inset-0 w-screen h-[100dvh] overflow-hidden bg-[#141210] text-stone-100 select-none flex flex-col focus:outline-none",
@@ -844,32 +999,43 @@ pub fn ReaderView(book_id: Uuid, #[props(default = false)] is_embed: bool) -> El
                     }
                 }
 
-                // Wrapper halaman & Flipbook 3D (tetap mounted saat mode PDF aktif agar touch listener stabil)
+                // Arsitektur Dua Lapis Kanvas:
+                // - `page-under` (z-0): halaman tujuan yang dirender lebih dulu + bayangan dasar buku.
+                // - `page-turning` (z-10): halaman aktif yang diputar dengan efek membalik kertas + `.page-curl-shadow`.
                 div {
                     class: if show_canvas_stage {
-                        "relative w-full md:h-full flex items-start md:items-center justify-center my-auto"
+                        "relative w-full md:w-auto md:h-full max-w-full max-h-full flex items-center justify-center my-auto [perspective:2200px]"
                     } else {
                         "hidden"
                     },
                     div {
-                        class: format!(
-                            "w-full md:w-auto md:h-full flex items-center justify-center transition-transform duration-[800ms] ease-[cubic-bezier(0.22,1,0.36,1)] [transform-style:preserve-3d] [backface-visibility:hidden] {}",
-                            if is_flipping() {
-                                if flip_forward() {
-                                    "[transform:rotateY(-90deg)] opacity-90"
-                                } else {
-                                    "[transform:rotateY(90deg)] opacity-90"
-                                }
-                            } else {
-                                "[transform:rotateY(0deg)] opacity-100"
-                            }
-                        ),
+                        class: "relative w-full md:w-auto max-w-full flex items-center justify-center [transform-style:preserve-3d]",
+
+                        // Lapisan Bawah (z-0): halaman tujuan + penahan dimensi kotak halaman
                         canvas {
-                            id: "pdfium-canvas",
-                            onmounted: move |_| canvas_mounted.set(true),
-                            class: "w-full h-auto max-w-none rounded-none sm:rounded-sm md:w-auto md:h-auto md:max-w-full md:max-h-full object-contain bg-[#1e1b18] shadow-[0_25px_60px_-15px_rgba(0,0,0,0.85)] cursor-grab active:cursor-grabbing",
+                            id: "page-under",
+                            class: if is_embed {
+                                "relative z-0 block w-full h-auto max-w-none rounded-none sm:rounded-sm md:w-auto md:h-auto md:max-w-full md:max-h-[calc(100dvh-6rem)] object-contain bg-[#1e1b18] shadow-[0_25px_60px_-15px_rgba(0,0,0,0.85)]"
+                            } else {
+                                "relative z-0 block w-full h-auto max-w-none rounded-none sm:rounded-sm md:w-auto md:h-auto md:max-w-full md:max-h-[calc(100dvh-10rem)] object-contain bg-[#1e1b18] shadow-[0_25px_60px_-15px_rgba(0,0,0,0.85)]"
+                            },
                             width: "1440",
                             height: "2048",
+                        }
+
+                        // Lapisan Atas (z-10): halaman aktif yang berputar + overlay bayangan lengkung
+                        div {
+                            class: "{leaf_class}",
+                            canvas {
+                                id: "page-turning",
+                                onmounted: move |_| canvas_mounted.set(true),
+                                class: "absolute inset-0 w-full h-full object-contain bg-[#1e1b18] rounded-none sm:rounded-sm cursor-grab active:cursor-grabbing",
+                                width: "1440",
+                                height: "2048",
+                            }
+                            div {
+                                class: "{curl_shadow_class}",
+                            }
                         }
                     }
                 }
@@ -885,6 +1051,12 @@ pub fn ReaderView(book_id: Uuid, #[props(default = false)] is_embed: bool) -> El
 
             // Satu Dock Kontrol Melayang di Bawah Tengah
             div { class: "fixed bottom-3 sm:bottom-5 left-1/2 -translate-x-1/2 z-40 flex items-center gap-1.5 sm:gap-2 px-2 py-1.5 rounded-full bg-stone-950/85 backdrop-blur-md border border-white/15 shadow-2xl",
+                if let Some(toast) = flip_toast() {
+                    div { class: "absolute bottom-full mb-3 left-1/2 -translate-x-1/2 whitespace-nowrap px-3.5 py-2 rounded-full bg-rose-950/95 border border-rose-400/40 text-xs font-medium text-rose-200 shadow-xl",
+                        "{toast}"
+                    }
+                }
+
                 if show_stt_panel() {
                     div { class: "absolute bottom-full mb-3 left-1/2 -translate-x-1/2 w-[92vw] max-w-md",
                         ReadingAssessment {

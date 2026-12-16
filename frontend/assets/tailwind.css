@@ -319,6 +319,9 @@
   .left-\[2px\] {
     left: 2px;
   }
+  .z-0 {
+    z-index: 0;
+  }
   .z-10 {
     z-index: 10;
   }
@@ -448,6 +451,9 @@
   .max-h-\[90vh\] {
     max-height: 90vh;
   }
+  .max-h-full {
+    max-height: 100%;
+  }
   .min-h-0 {
     min-height: 0px;
   }
@@ -535,6 +541,9 @@
   .max-w-\[300px\] {
     max-width: 300px;
   }
+  .max-w-full {
+    max-width: 100%;
+  }
   .max-w-md {
     max-width: var(--container-md);
   }
@@ -597,15 +606,6 @@
   }
   .scale-\[0\.98\] {
     scale: 0.98;
-  }
-  .\[transform\:rotateY\(-90deg\)\] {
-    transform: rotateY(-90deg);
-  }
-  .\[transform\:rotateY\(0deg\)\] {
-    transform: rotateY(0deg);
-  }
-  .\[transform\:rotateY\(90deg\)\] {
-    transform: rotateY(90deg);
   }
   .\[transform\:rotateY\(180deg\)_translateZ\(1px\)\] {
     transform: rotateY(180deg) translateZ(1px);
@@ -902,6 +902,12 @@
       border-color: color-mix(in oklab, var(--color-rose-400) 30%, transparent);
     }
   }
+  .border-rose-400\/40 {
+    border-color: color-mix(in srgb, oklch(71.2% 0.194 13.428) 40%, transparent);
+    @supports (color: color-mix(in lab, red, red)) {
+      border-color: color-mix(in oklab, var(--color-rose-400) 40%, transparent);
+    }
+  }
   .border-rose-500\/30 {
     border-color: color-mix(in srgb, oklch(64.5% 0.246 16.439) 30%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
@@ -1086,6 +1092,12 @@
     background-color: color-mix(in srgb, oklch(27.1% 0.105 12.094) 60%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
       background-color: color-mix(in oklab, var(--color-rose-950) 60%, transparent);
+    }
+  }
+  .bg-rose-950\/95 {
+    background-color: color-mix(in srgb, oklch(27.1% 0.105 12.094) 95%, transparent);
+    @supports (color: color-mix(in lab, red, red)) {
+      background-color: color-mix(in oklab, var(--color-rose-950) 95%, transparent);
     }
   }
   .bg-slate-100 {
@@ -1764,9 +1776,6 @@
   .opacity-0 {
     opacity: 0%;
   }
-  .opacity-90 {
-    opacity: 90%;
-  }
   .opacity-100 {
     opacity: 100%;
   }
@@ -1856,14 +1865,6 @@
   .duration-1000 {
     --tw-duration: 1000ms;
     transition-duration: 1000ms;
-  }
-  .duration-\[800ms\] {
-    --tw-duration: 800ms;
-    transition-duration: 800ms;
-  }
-  .ease-\[cubic-bezier\(0\.22\,1\,0\.36\,1\)\] {
-    --tw-ease: cubic-bezier(0.22,1,0.36,1);
-    transition-timing-function: cubic-bezier(0.22,1,0.36,1);
   }
   .ease-\[cubic-bezier\(0\.25\,1\,0\.5\,1\)\] {
     --tw-ease: cubic-bezier(0.25,1,0.5,1);
@@ -2120,8 +2121,11 @@
     .md\:h-full {
       height: 100%;
     }
-    .md\:max-h-full {
-      max-height: 100%;
+    .md\:max-h-\[calc\(100dvh-6rem\)\] {
+      max-height: calc(100dvh - 6rem);
+    }
+    .md\:max-h-\[calc\(100dvh-10rem\)\] {
+      max-height: calc(100dvh - 10rem);
     }
     .md\:w-auto {
       width: auto;
@@ -2204,6 +2208,44 @@
     backdrop-filter: blur(16px);
     -webkit-backdrop-filter: blur(16px);
     box-shadow: 0 20px 44px -16px rgba(64, 34, 8, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.65), inset 0 0 0 1px rgba(255, 245, 228, 0.48);
+  }
+  .paper-turn-leaf {
+    transform-style: preserve-3d;
+    backface-visibility: hidden;
+    -webkit-backface-visibility: hidden;
+    transform: rotateY(0deg) translateZ(0) rotateX(0deg);
+  }
+  .paper-turn-origin-left {
+    transform-origin: left center;
+  }
+  .paper-turn-origin-right {
+    transform-origin: right center;
+  }
+  .paper-turn-active {
+    will-change: transform, opacity;
+    transition: transform 850ms cubic-bezier(0.645, 0.045, 0.355, 1);
+  }
+  .paper-turn-forward {
+    transform: rotateY(-172deg) translateZ(2px) rotateX(-4deg);
+  }
+  .paper-turn-backward {
+    transform: rotateY(172deg) translateZ(2px) rotateX(-4deg);
+  }
+  .page-curl-shadow {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 425ms ease-in-out;
+  }
+  .page-curl-shadow-forward {
+    background: linear-gradient( to left, rgba(0, 0, 0, 0.45), rgba(0, 0, 0, 0) 55%, rgba(0, 0, 0, 0.55) );
+  }
+  .page-curl-shadow-backward {
+    background: linear-gradient( to right, rgba(0, 0, 0, 0.45), rgba(0, 0, 0, 0) 55%, rgba(0, 0, 0, 0.55) );
+  }
+  .page-curl-shadow-peak {
+    opacity: 0.85;
   }
 }
 @property --tw-translate-x {
