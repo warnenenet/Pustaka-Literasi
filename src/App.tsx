@@ -15,10 +15,18 @@ import {
   type ReservationRecord,
 } from './lib/libraryLogic';
 
-type AppRoute = '/' | '/librarian' | '/admin' | '/login' | `/read/${string}` | `/embed/${string}`;
+type AppRoute =
+  | '/'
+  | '/loans'
+  | '/librarian'
+  | '/admin'
+  | '/login'
+  | `/read/${string}`
+  | `/embed/${string}`;
 
 function normalizePathToRoute(pathname: string): AppRoute {
   const parsed = parseAppRoute(pathname);
+  if (parsed.kind === 'loans') return '/loans';
   if (parsed.kind === 'admin') return '/admin';
   if (parsed.kind === 'librarian') return '/librarian';
   if (parsed.kind === 'login') return '/login';
@@ -51,6 +59,7 @@ export default function App() {
   const [totalBooks, setTotalBooks] = useState(0);
   const [activeBook, setActiveBook] = useState<DigitalBook | null>(null);
   const [showFilterBar, setShowFilterBar] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
 
   // Admin Books Table State
   const [adminBooks, setAdminBooks] = useState<DigitalBook[]>([]);
@@ -119,7 +128,7 @@ export default function App() {
         q: searchQuery,
         sort: sortOrder,
         page: String(page),
-        per_page: '11',
+        per_page: '50',
       });
       const res = await fetch(`/api/books/digital?${params.toString()}`);
       if (!res.ok) throw new Error('Gagal memuat katalog digital');
@@ -142,20 +151,27 @@ export default function App() {
 
   const fetchCirculationData = useCallback(async () => {
     try {
-      const [uRes, pRes, lRes, rRes] = await Promise.all([
-        fetch('/api/users'),
+      const requests: Array<Promise<globalThis.Response | null>> = [
+        authToken
+          ? fetch('/api/users', { headers: { Authorization: `Bearer ${authToken}` } })
+          : Promise.resolve(null),
         fetch('/api/books/physical'),
         fetch('/api/loans'),
         fetch('/api/reservations'),
-      ]);
-      if (uRes.ok) setUsers(await uRes.json());
-      if (pRes.ok) setPhysicalBooks(await pRes.json());
-      if (lRes.ok) setLoans(await lRes.json());
-      if (rRes.ok) setReservations(await rRes.json());
+      ];
+      const [uRes, pRes, lRes, rRes] = await Promise.all(requests);
+      if (uRes && uRes.ok) {
+        setUsers(await uRes.json());
+      } else if (!authToken) {
+        setUsers([]);
+      }
+      if (pRes && pRes.ok) setPhysicalBooks(await pRes.json());
+      if (lRes && lRes.ok) setLoans(await lRes.json());
+      if (rRes && rRes.ok) setReservations(await rRes.json());
     } catch {
       // Handled silently
     }
-  }, []);
+  }, [authToken]);
 
   const fetchAdminBooks = useCallback(async () => {
     if (!authToken) return;
@@ -558,6 +574,8 @@ export default function App() {
     setAuthToken(null);
     setStaffUser(null);
     setAdminBooks([]);
+    setUsers([]);
+    setCmsStats(null);
     if (activeRoute === '/admin' || activeRoute === '/librarian') {
       navigate('/');
     }
@@ -592,22 +610,22 @@ export default function App() {
 
   return (
     <div
-      className={`min-h-[100dvh] w-full flex flex-col transition-colors duration-200 overflow-x-hidden ${
+      className={`min-h-[100dvh] w-full max-w-none mx-0 px-0 flex flex-col transition-colors duration-200 overflow-x-hidden ${
         isPublicWoodView
           ? 'wood-cabinet-wall text-stone-900'
           : 'bg-gradient-to-br from-slate-50 via-cyan-50/40 to-amber-50/30 text-slate-900'
       }`}
     >
-      {/* Clean 3-Zone Top Navigation Bar (hidden inside Staff Studio and Unified Reader / Embed routes) */}
+      {/* Unified Public Navigation Bar (hidden inside Staff Studio and Unified Reader / Embed routes) */}
       {!isStaffStudioView && !isReaderRoute && (
       <header
-        className={`sticky top-0 z-30 w-full transition-colors ${
+        className={`sticky top-0 z-30 w-full max-w-none mx-0 px-0 transition-colors ${
           isPublicWoodView
-            ? 'bg-gradient-to-b from-[#452408]/65 via-[#5E330D]/40 to-[#5E330D]/20 backdrop-blur-md border-b border-white/20 text-white'
-            : 'bg-white/95 backdrop-blur border-b border-stone-200 text-stone-900'
+            ? 'bg-gradient-to-b from-[#452408]/70 via-[#5E330D]/45 to-[#5E330D]/25 backdrop-blur-md border-b border-white/20 text-white'
+            : 'bg-white/95 backdrop-blur-md border-b border-stone-200 text-stone-900'
         }`}
       >
-        <div className="w-full px-[clamp(1rem,3.5vw,3.75rem)] h-16 flex items-center justify-between gap-4 lg:gap-8">
+        <div className="w-full max-w-none mx-0 px-2 sm:px-4 h-16 flex items-center justify-between gap-2 lg:gap-6">
           {/* Zone 1: Brand Title */}
           <a
             href="/"
@@ -622,19 +640,19 @@ export default function App() {
               navigate('/');
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
-            className={`inline-flex items-center gap-2.5 text-lg font-bold tracking-tight whitespace-nowrap shrink-0 ${
+            className={`inline-flex items-center gap-1.5 sm:gap-2 text-sm sm:text-lg font-bold tracking-tight whitespace-nowrap shrink-0 ${
               isPublicWoodView ? 'text-white drop-shadow-xs' : 'text-stone-900'
             }`}
           >
             <PustakaLogo
               variant={isPublicWoodView ? 'wood' : 'light'}
-              className="w-7 h-7 shrink-0"
+              className="w-6 h-6 sm:w-7 sm:h-7 shrink-0"
             />
             <span>Pustaka Literasi</span>
           </a>
 
-          {/* Zone 2: Clean Library Reader Nav Links */}
-          <nav className="hidden md:flex items-center gap-7 text-sm font-medium">
+          {/* Zone 2: Unified Public Navigation Links (lg+) */}
+          <nav className="hidden lg:flex items-center gap-4 xl:gap-6 text-xs xl:text-sm font-medium" aria-label="Navigasi Utama">
             <button
               type="button"
               onClick={() => {
@@ -648,7 +666,7 @@ export default function App() {
                     ? 'text-white border-b-2 border-amber-200 font-semibold'
                     : 'text-stone-900 border-b-2 border-[#E07A2B] font-semibold'
                   : isPublicWoodView
-                    ? 'text-amber-50/85 hover:text-white'
+                    ? 'text-amber-50/90 hover:text-white'
                     : 'text-stone-600 hover:text-stone-900'
               }`}
             >
@@ -658,7 +676,7 @@ export default function App() {
               type="button"
               onClick={() => scrollToSection('rak-koleksi')}
               className={`whitespace-nowrap shrink-0 pb-0.5 transition-colors cursor-pointer ${
-                isPublicWoodView ? 'text-amber-50/85 hover:text-white' : 'text-stone-600 hover:text-stone-900'
+                isPublicWoodView ? 'text-amber-50/90 hover:text-white' : 'text-stone-600 hover:text-stone-900'
               }`}
             >
               Koleksi
@@ -666,16 +684,20 @@ export default function App() {
             <button
               type="button"
               onClick={() => {
-                if (activeRoute !== '/') navigate('/');
-                setShowFilterBar((prev) => !prev);
+                if (activeRoute !== '/') {
+                  navigate('/');
+                  setShowFilterBar(true);
+                } else {
+                  setShowFilterBar((prev) => !prev);
+                }
               }}
               className={`whitespace-nowrap shrink-0 pb-0.5 transition-colors cursor-pointer ${
-                showFilterBar
+                activeRoute === '/' && showFilterBar
                   ? isPublicWoodView
                     ? 'text-white border-b-2 border-amber-200 font-semibold'
                     : 'text-stone-900 border-b-2 border-[#E07A2B] font-semibold'
                   : isPublicWoodView
-                    ? 'text-amber-50/85 hover:text-white'
+                    ? 'text-amber-50/90 hover:text-white'
                     : 'text-stone-600 hover:text-stone-900'
               }`}
             >
@@ -685,15 +707,30 @@ export default function App() {
               type="button"
               onClick={() => scrollToSection('rak-rekomendasi')}
               className={`whitespace-nowrap shrink-0 pb-0.5 transition-colors cursor-pointer ${
-                isPublicWoodView ? 'text-amber-50/85 hover:text-white' : 'text-stone-600 hover:text-stone-900'
+                isPublicWoodView ? 'text-amber-50/90 hover:text-white' : 'text-stone-600 hover:text-stone-900'
               }`}
             >
               Rekomendasi
             </button>
+            <button
+              type="button"
+              onClick={() => navigate('/loans')}
+              className={`whitespace-nowrap shrink-0 pb-0.5 transition-colors cursor-pointer ${
+                activeRoute === '/loans'
+                  ? isPublicWoodView
+                    ? 'text-white border-b-2 border-amber-200 font-semibold'
+                    : 'text-stone-900 border-b-2 border-[#E07A2B] font-semibold'
+                  : isPublicWoodView
+                    ? 'text-amber-50/90 hover:text-white'
+                    : 'text-stone-600 hover:text-stone-900'
+              }`}
+            >
+              Peminjaman & Reservasi
+            </button>
           </nav>
 
-          {/* Zone 3: Search + Mobile Category + Clean Masuk */}
-          <div className="flex items-center gap-2.5 shrink-0">
+          {/* Zone 3: Search + Mobile/Tablet Category + Clean Masuk + Drawer Trigger */}
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             {activeRoute === '/' && (
               <div className="relative hidden sm:block">
                 <Search className="w-3.5 h-3.5 text-stone-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -706,7 +743,7 @@ export default function App() {
                     setSearchQuery(e.target.value);
                     setPage(1);
                   }}
-                  className={`w-44 lg:w-56 pl-8 pr-3 py-1.5 text-xs rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-300 ${
+                  className={`w-32 xl:w-52 pl-8 pr-3 py-1.5 text-xs rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-300 ${
                     isPublicWoodView
                       ? 'bg-white/95 text-stone-900 border border-white/80 placeholder:text-stone-500 shadow-xs'
                       : 'bg-stone-50 text-stone-900 border border-stone-200'
@@ -720,10 +757,10 @@ export default function App() {
                 type="button"
                 onClick={() => setShowFilterBar((prev) => !prev)}
                 aria-label="Buka filter kategori"
-                className="md:hidden inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-full bg-white/90 text-[#2A1809] shadow-xs cursor-pointer"
+                className="lg:hidden inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 text-xs font-semibold rounded-full bg-white/90 text-[#2A1809] shadow-xs whitespace-nowrap cursor-pointer"
               >
                 <SlidersHorizontal className="w-3.5 h-3.5" />
-                <span>Kategori</span>
+                <span className="hidden sm:inline">Kategori</span>
               </button>
             )}
 
@@ -731,20 +768,20 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => navigate(staffUser.role === 'admin' ? '/admin' : '/librarian')}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 text-xs font-semibold rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   isPublicWoodView
                     ? 'bg-white/95 text-teal-900 hover:bg-white shadow-xs'
                     : 'bg-teal-50 text-teal-900 border border-teal-200 hover:bg-teal-100'
                 }`}
               >
                 <ShieldCheck className="w-3.5 h-3.5" />
-                <span>Panel Staf</span>
+                <span>Panel Pengelola</span>
               </button>
             ) : (
               <button
                 type="button"
                 onClick={() => navigate('/login')}
-                className={`inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 text-xs font-semibold rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   isPublicWoodView
                     ? 'bg-white/95 text-[#2A1809] hover:bg-white shadow-xs'
                     : 'bg-stone-900 text-white hover:bg-stone-800'
@@ -754,12 +791,115 @@ export default function App() {
                 <span>Masuk</span>
               </button>
             )}
+
+            <button
+              type="button"
+              aria-label="Buka menu navigasi"
+              onClick={() => setDrawerOpen((prev) => !prev)}
+              className={
+                isPublicWoodView
+                  ? 'lg:hidden px-2.5 sm:px-3 py-1.5 text-xs font-semibold rounded-full bg-stone-900/75 border border-white/25 text-white hover:bg-stone-900 whitespace-nowrap cursor-pointer'
+                  : 'lg:hidden px-2.5 sm:px-3 py-1.5 text-xs font-semibold rounded-full bg-stone-100 border border-stone-300 text-stone-900 hover:bg-stone-200 whitespace-nowrap cursor-pointer'
+              }
+            >
+              Menu
+            </button>
           </div>
         </div>
       </header>
       )}
 
-      <main className="flex-1 w-full flex flex-col">
+      {drawerOpen && !isStaffStudioView && !isReaderRoute && (
+        <div
+          className="fixed inset-0 z-50 flex justify-end bg-black/45 backdrop-blur-xs"
+          onClick={() => setDrawerOpen(false)}
+        >
+          <aside
+            className="h-full w-72 max-w-[85vw] bg-white border-l border-stone-200 shadow-2xl p-5 flex flex-col gap-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-stone-200">
+              <h2 className="text-sm font-bold text-stone-900">Menu Pustaka Literasi</h2>
+              <button
+                type="button"
+                className="text-xs font-semibold text-stone-500 hover:text-stone-900 cursor-pointer"
+                onClick={() => setDrawerOpen(false)}
+              >
+                Tutup
+              </button>
+            </div>
+            <nav className="flex flex-col gap-1.5 text-sm font-medium">
+              <button
+                type="button"
+                className="text-left px-3 py-2.5 rounded-lg text-stone-800 hover:bg-amber-50 font-semibold cursor-pointer"
+                onClick={() => {
+                  setDrawerOpen(false);
+                  setShowFilterBar(false);
+                  navigate('/');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+              >
+                Beranda
+              </button>
+              <button
+                type="button"
+                className="text-left px-3 py-2.5 rounded-lg text-stone-700 hover:bg-stone-100 cursor-pointer"
+                onClick={() => {
+                  setDrawerOpen(false);
+                  scrollToSection('rak-koleksi');
+                }}
+              >
+                Koleksi
+              </button>
+              <button
+                type="button"
+                className="text-left px-3 py-2.5 rounded-lg text-stone-700 hover:bg-stone-100 cursor-pointer"
+                onClick={() => {
+                  setDrawerOpen(false);
+                  if (activeRoute !== '/') navigate('/');
+                  setShowFilterBar(true);
+                }}
+              >
+                Kategori
+              </button>
+              <button
+                type="button"
+                className="text-left px-3 py-2.5 rounded-lg text-stone-700 hover:bg-stone-100 cursor-pointer"
+                onClick={() => {
+                  setDrawerOpen(false);
+                  scrollToSection('rak-rekomendasi');
+                }}
+              >
+                Rekomendasi
+              </button>
+              <button
+                type="button"
+                className="text-left px-3 py-2.5 rounded-lg text-stone-700 hover:bg-stone-100 cursor-pointer"
+                onClick={() => {
+                  setDrawerOpen(false);
+                  navigate('/loans');
+                }}
+              >
+                Peminjaman & Reservasi
+              </button>
+              <div className="pt-2 mt-1 border-t border-stone-200">
+                <button
+                  type="button"
+                  className="w-full text-center px-3 py-2.5 rounded-lg bg-[#2A1809] text-amber-50 font-semibold cursor-pointer"
+                  onClick={() => {
+                    setDrawerOpen(false);
+                    navigate(staffUser ? (staffUser.role === 'admin' ? '/admin' : '/librarian') : '/login');
+                  }}
+                >
+                  {staffUser ? 'Panel Pengelola' : 'Masuk / Panel Pengelola'}
+                </button>
+              </div>
+            </nav>
+          </aside>
+        </div>
+      )}
+
+      <main className="flex-1 w-full max-w-none mx-0 px-0 flex flex-col">
         {activeRoute === '/' && (
           <BookshelfView
             books={books}
@@ -812,7 +952,105 @@ export default function App() {
             onOpenStaffPortal={() =>
               navigate(staffUser ? (staffUser.role === 'admin' ? '/admin' : '/librarian') : '/login')
             }
+            onOpenLoans={() => navigate('/loans')}
           />
+        )}
+
+        {activeRoute === '/loans' && (
+          <section className="w-full max-w-none mx-0 px-2 sm:px-4 py-6 space-y-6 flex-1" aria-label="Peminjaman dan Reservasi">
+            <div className="bg-white/90 backdrop-blur-md border border-cyan-100 rounded-xl p-5 shadow-xs flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h1 className="text-base sm:text-lg font-bold text-stone-900">
+                  Peminjaman & Reservasi Buku Fisik
+                </h1>
+                <p className="text-xs text-stone-600 mt-0.5">
+                  Pantau ketersediaan eksemplar fisik, daftar peminjaman aktif, dan antrean reservasi perpustakaan.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => navigate(staffUser ? (staffUser.role === 'admin' ? '/admin' : '/librarian') : '/login')}
+                className="px-4 py-2 text-xs font-semibold rounded-lg bg-[#2A1809] text-amber-50 hover:bg-[#1B0F05] cursor-pointer"
+              >
+                {staffUser ? 'Kelola di Panel Pengelola' : 'Masuk Petugas untuk Catat Peminjaman'}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-6">
+              <div className="bg-white/90 backdrop-blur-md border border-cyan-100 rounded-xl p-5 shadow-xs">
+                <h2 className="text-sm font-bold text-stone-900 mb-3">
+                  Ketersediaan Buku Fisik ({physicalBooks.length})
+                </h2>
+                {physicalBooks.length === 0 ? (
+                  <p className="text-xs text-stone-500">Belum ada inventaris buku fisik tercatat.</p>
+                ) : (
+                  <ul className="divide-y divide-stone-100 text-xs">
+                    {physicalBooks.map((book) => (
+                      <li key={book.id} className="py-2.5 flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="font-semibold text-stone-900 truncate">{book.title}</p>
+                          <p className="text-stone-500 truncate">{book.author} · Rak {book.shelfCode}</p>
+                        </div>
+                        <span className="font-mono font-semibold text-teal-800 shrink-0 tabular-nums">
+                          {book.availableCopies}/{book.totalCopies}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              <div className="lg:col-span-2 space-y-6">
+                <div className="bg-white/90 backdrop-blur-md border border-cyan-100 rounded-xl p-5 shadow-xs overflow-x-auto">
+                  <h2 className="text-sm font-bold text-stone-900 mb-3">
+                    Daftar Peminjaman ({loans.length})
+                  </h2>
+                  {loans.length === 0 ? (
+                    <p className="text-xs text-stone-500">Belum ada transaksi peminjaman aktif.</p>
+                  ) : (
+                    <table className="w-full text-left text-xs">
+                      <thead className="border-b border-stone-200 text-stone-500">
+                        <tr>
+                          <th className="py-2 pr-4">Peminjam</th>
+                          <th className="py-2 pr-4">Judul Buku</th>
+                          <th className="py-2 pr-4">Jatuh Tempo</th>
+                          <th className="py-2">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-stone-100">
+                        {loans.map((loan) => (
+                          <tr key={loan.id}>
+                            <td className="py-2.5 pr-4 font-medium">{loan.userName}</td>
+                            <td className="py-2.5 pr-4">{loan.bookTitle}</td>
+                            <td className="py-2.5 pr-4 font-mono tabular-nums">{loan.dueDate}</td>
+                            <td className="py-2.5 font-mono">{loan.status}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+
+                <div className="bg-white/90 backdrop-blur-md border border-cyan-100 rounded-xl p-5 shadow-xs">
+                  <h2 className="text-sm font-bold text-stone-900 mb-3">
+                    Antrean Reservasi Buku Fisik ({reservations.length})
+                  </h2>
+                  {reservations.length === 0 ? (
+                    <p className="text-xs text-stone-500">Tidak ada antrean reservasi saat ini.</p>
+                  ) : (
+                    <ul className="divide-y divide-stone-100 text-xs">
+                      {reservations.map((res) => (
+                        <li key={res.id} className="py-2.5 flex items-center justify-between gap-2">
+                          <span className="font-medium text-stone-800">{res.bookTitle} — {res.userName}</span>
+                          <span className="font-mono text-stone-500">{res.status}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </div>
+            </div>
+          </section>
         )}
 
         {isStaffStudioView && staffUser && (
@@ -870,12 +1108,12 @@ export default function App() {
         )}
       </main>
 
-      {/* Bottom Alabaster Rounded Footer on Public Bookshelf */}
+      {/* Bottom Full-Bleed Footer on Public Bookshelf */}
       {isPublicWoodView && !isReaderRoute && (
-        <footer className="w-full px-[clamp(0.75rem,3vw,3.75rem)] pt-2">
-          <div className="w-full rounded-t-3xl bg-[#FAF6EE]/95 backdrop-blur-sm border border-b-0 border-white/80 px-5 sm:px-8 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-stone-700 shadow-md">
+        <footer className="w-full max-w-none mx-0 px-0 pt-2 mt-auto">
+          <div className="w-full rounded-none bg-[#FAF6EE]/95 backdrop-blur-sm border-t border-white/80 px-3 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-3 text-xs text-stone-700 shadow-md">
             <span>© 2026 Pustaka Literasi. Semua Hak Dilindungi.</span>
-            <div className="flex flex-wrap items-center gap-5 font-medium">
+            <div className="flex flex-wrap items-center gap-4 sm:gap-5 font-medium">
               <button
                 type="button"
                 onClick={() => scrollToSection('rak-koleksi')}
@@ -896,6 +1134,20 @@ export default function App() {
                 className="hover:text-stone-950 cursor-pointer"
               >
                 Rekomendasi
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate('/loans')}
+                className="hover:text-stone-950 cursor-pointer"
+              >
+                Peminjaman & Reservasi
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate(staffUser ? (staffUser.role === 'admin' ? '/admin' : '/librarian') : '/login')}
+                className="hover:text-stone-950 cursor-pointer"
+              >
+                {staffUser ? 'Panel Pengelola' : 'Masuk'}
               </button>
             </div>
           </div>

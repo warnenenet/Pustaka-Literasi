@@ -186,8 +186,11 @@ pub fn AdminDashboard() -> Element {
 
     let users_res = use_resource(move || {
         let _ = admin_refresh();
+        let token_opt = auth_token();
         async move {
+            let token = token_opt?;
             Request::get("/api/users")
+                .header("Authorization", &format!("Bearer {}", token))
                 .send()
                 .await
                 .ok()?
@@ -465,7 +468,7 @@ pub fn AdminDashboard() -> Element {
         div { class: "min-h-[100dvh] w-full bg-stone-50 text-stone-900 font-sans pb-12 flex flex-col",
             // Single Unified Panel Pengelola Header
             header { class: "bg-white border-b border-stone-200 sticky top-0 z-30 shadow-2xs w-full",
-                div { class: "w-full px-[clamp(1rem,3.5vw,3.75rem)]",
+                div { class: "w-full max-w-none mx-0 px-2 sm:px-4",
                     div { class: "py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3",
                         div { class: "flex items-center gap-3 min-w-0",
                             Link {
@@ -739,7 +742,7 @@ pub fn AdminDashboard() -> Element {
                 }
             }
 
-            main { class: "w-full flex-1 px-[clamp(1rem,3.5vw,3.75rem)] pt-6 space-y-6",
+            main { class: "w-full max-w-none mx-0 flex-1 px-2 sm:px-4 pt-6 space-y-6",
                 if auth_token().is_none() {
                     if needs_setup {
                         section { class: "max-w-md mx-auto bg-white border border-stone-200 rounded-2xl p-6 shadow-sm space-y-4 mt-4",
@@ -1827,6 +1830,10 @@ pub fn AdminDashboard() -> Element {
                                         loan_feedback.set(Some((false, "Pilih buku fisik yang tersedia terlebih dahulu.".to_string())));
                                         return;
                                     };
+                                    let Some(token) = auth_token() else {
+                                        loan_feedback.set(Some((false, "Sesi petugas tidak ditemukan. Silakan masuk ulang.".to_string())));
+                                        return;
+                                    };
                                     let days = loan_duration_days().clamp(1, 30);
                                     loan_submitting.set(true);
                                     spawn(async move {
@@ -1835,7 +1842,13 @@ pub fn AdminDashboard() -> Element {
                                             book_physical_id,
                                             duration_days: days,
                                         };
-                                        match Request::post("/api/loans").json(&payload).unwrap().send().await {
+                                        match Request::post("/api/loans")
+                                            .header("Authorization", &format!("Bearer {}", token))
+                                            .json(&payload)
+                                            .unwrap()
+                                            .send()
+                                            .await
+                                        {
                                             Ok(resp) if resp.ok() => {
                                                 loan_feedback.set(Some((true, "Peminjaman buku fisik berhasil dicatat.".to_string())));
                                                 admin_refresh.set(admin_refresh() + 1);
@@ -2040,8 +2053,10 @@ pub fn AdminDashboard() -> Element {
                                                                             r#type: "button",
                                                                             class: "px-2.5 py-1 text-[11px] font-semibold bg-teal-800 text-white rounded hover:bg-teal-900 cursor-pointer",
                                                                             onclick: move |_| {
+                                                                                let Some(token) = auth_token() else { return; };
                                                                                 spawn(async move {
                                                                                     let _ = Request::post(&format!("/api/loans/{}/return", lid))
+                                                                                        .header("Authorization", &format!("Bearer {}", token))
                                                                                         .send()
                                                                                         .await;
                                                                                     admin_refresh.set(admin_refresh() + 1);
@@ -2093,13 +2108,23 @@ pub fn AdminDashboard() -> Element {
                                             res_feedback.set(Some((false, "Pilih anggota dan judul buku fisik untuk reservasi.".to_string())));
                                             return;
                                         };
+                                        let Some(token) = auth_token() else {
+                                            res_feedback.set(Some((false, "Sesi petugas tidak ditemukan. Silakan masuk ulang.".to_string())));
+                                            return;
+                                        };
                                         res_submitting.set(true);
                                         spawn(async move {
                                             let payload = CreateReservationRequest {
                                                 user_id,
                                                 book_physical_id,
                                             };
-                                            match Request::post("/api/reservations").json(&payload).unwrap().send().await {
+                                            match Request::post("/api/reservations")
+                                                .header("Authorization", &format!("Bearer {}", token))
+                                                .json(&payload)
+                                                .unwrap()
+                                                .send()
+                                                .await
+                                            {
                                                 Ok(resp) if resp.ok() => {
                                                     res_feedback.set(Some((true, "Antrean reservasi berhasil disimpan.".to_string())));
                                                     admin_refresh.set(admin_refresh() + 1);
@@ -2820,6 +2845,10 @@ pub fn AdminDashboard() -> Element {
                             onsubmit: move |evt| {
                                 evt.prevent_default();
                                 phys_error.set(None);
+                                let Some(token) = auth_token() else {
+                                    phys_error.set(Some("Sesi petugas tidak ditemukan. Silakan masuk ulang.".to_string()));
+                                    return;
+                                };
                                 phys_submitting.set(true);
                                 let payload = CreatePhysicalBookRequest {
                                     title: phys_title(),
@@ -2830,7 +2859,13 @@ pub fn AdminDashboard() -> Element {
                                     total_copies: phys_copies().max(1),
                                 };
                                 spawn(async move {
-                                    match Request::post("/api/books/physical").json(&payload).unwrap().send().await {
+                                    match Request::post("/api/books/physical")
+                                        .header("Authorization", &format!("Bearer {}", token))
+                                        .json(&payload)
+                                        .unwrap()
+                                        .send()
+                                        .await
+                                    {
                                         Ok(r) if r.ok() => {
                                             phys_title.set(String::new());
                                             phys_author.set(String::new());
@@ -2970,6 +3005,10 @@ pub fn AdminDashboard() -> Element {
                             onsubmit: move |evt| {
                                 evt.prevent_default();
                                 member_error.set(None);
+                                let Some(token) = auth_token() else {
+                                    member_error.set(Some("Sesi petugas tidak ditemukan. Silakan masuk ulang.".to_string()));
+                                    return;
+                                };
                                 member_submitting.set(true);
                                 let payload = CreateUserRequest {
                                     full_name: member_name(),
@@ -2977,7 +3016,13 @@ pub fn AdminDashboard() -> Element {
                                     role: Some(member_role()),
                                 };
                                 spawn(async move {
-                                    match Request::post("/api/users").json(&payload).unwrap().send().await {
+                                    match Request::post("/api/users")
+                                        .header("Authorization", &format!("Bearer {}", token))
+                                        .json(&payload)
+                                        .unwrap()
+                                        .send()
+                                        .await
+                                    {
                                         Ok(r) if r.ok() => {
                                             member_name.set(String::new());
                                             member_email.set(String::new());

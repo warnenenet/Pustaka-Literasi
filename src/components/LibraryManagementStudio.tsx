@@ -209,6 +209,7 @@ export function LibraryManagementStudio({
   const [phyFormAvail, setPhyFormAvail] = useState(3);
   const [phyFormError, setPhyFormError] = useState<string | null>(null);
   const [phyFormSubmitting, setPhyFormSubmitting] = useState(false);
+  const [inventoryActionError, setInventoryActionError] = useState<string | null>(null);
 
   // Member Management state & modal
   const [memberSearch, setMemberSearch] = useState('');
@@ -219,6 +220,7 @@ export function LibraryManagementStudio({
   const [userFormRole, setUserFormRole] = useState<'member' | 'librarian' | 'admin'>('member');
   const [userFormError, setUserFormError] = useState<string | null>(null);
   const [userFormSubmitting, setUserFormSubmitting] = useState(false);
+  const [memberActionError, setMemberActionError] = useState<string | null>(null);
 
   // LMS Integration state
   const [lmsApiKey, setLmsApiKey] = useState('');
@@ -589,8 +591,8 @@ export function LibraryManagementStudio({
   return (
     <div className="min-h-[100dvh] w-full bg-stone-50 text-stone-900 pb-12 flex flex-col" data-testid="library-cms-studio">
       {/* Single Unified Staff Studio Header (no double stacked header) */}
-      <header className="bg-white border-b border-stone-200 sticky top-0 z-30 shadow-2xs w-full">
-        <div className="w-full px-[clamp(1rem,3.5vw,3.75rem)]">
+      <header className="bg-white border-b border-stone-200 sticky top-0 z-30 shadow-2xs w-full max-w-none mx-0 px-0">
+        <div className="w-full max-w-none mx-0 px-2 sm:px-4">
           <div className="py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
               <button
@@ -758,7 +760,7 @@ export function LibraryManagementStudio({
       </header>
 
       {/* Main CMS Viewport */}
-      <main className="w-full flex-1 px-[clamp(1rem,3.5vw,3.75rem)] pt-6">
+      <main className="w-full max-w-none mx-0 flex-1 px-2 sm:px-4 pt-6">
         {resetNotice && (
           <div
             role="status"
@@ -1794,6 +1796,23 @@ export function LibraryManagementStudio({
               </button>
             </div>
 
+            {inventoryActionError && (
+              <div
+                role="alert"
+                className="flex items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-medium text-rose-800"
+              >
+                <span>{inventoryActionError}</span>
+                <button
+                  type="button"
+                  onClick={() => setInventoryActionError(null)}
+                  className="text-rose-600 hover:text-rose-900 cursor-pointer"
+                  aria-label="Tutup pesan error"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
             <div className="bg-white border border-stone-200 rounded-2xl shadow-xs overflow-hidden">
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
@@ -1846,8 +1865,9 @@ export function LibraryManagementStudio({
                                 <button
                                   type="button"
                                   onClick={async () => {
+                                    setInventoryActionError(null);
                                     const err = await onDeletePhysicalBook(book.id);
-                                    if (err) alert(err);
+                                    if (err) setInventoryActionError(err);
                                     else await onRefreshAll();
                                   }}
                                   className="p-1 text-stone-400 hover:text-rose-600 rounded cursor-pointer"
@@ -1900,6 +1920,23 @@ export function LibraryManagementStudio({
               </button>
             </div>
 
+            {memberActionError && (
+              <div
+                role="alert"
+                className="flex items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-medium text-rose-800"
+              >
+                <span>{memberActionError}</span>
+                <button
+                  type="button"
+                  onClick={() => setMemberActionError(null)}
+                  className="text-rose-600 hover:text-rose-900 cursor-pointer"
+                  aria-label="Tutup pesan error"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
             <div className="bg-white border border-stone-200 rounded-2xl shadow-xs overflow-hidden">
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
@@ -1947,8 +1984,9 @@ export function LibraryManagementStudio({
                                 <button
                                   type="button"
                                   onClick={async () => {
+                                    setMemberActionError(null);
                                     const err = await onDeleteUser(u.id);
-                                    if (err) alert(err);
+                                    if (err) setMemberActionError(err);
                                     else await onRefreshAll();
                                   }}
                                   className="p-1 text-stone-400 hover:text-rose-600 rounded cursor-pointer"

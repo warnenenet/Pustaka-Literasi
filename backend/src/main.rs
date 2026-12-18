@@ -13,7 +13,7 @@ use chrono::{Duration, NaiveDate, Utc};
 use handlers::{
     admin::{
         auth_login, auth_setup, auth_status, ensure_super_admin_exists, require_admin_middleware,
-        reset_system_handler, AdminAppState,
+        require_staff_middleware, reset_system_handler, verify_staff_headers, AdminAppState,
     },
     scraper::{admin_scrape_metadata, get_scrape_status},
 };
@@ -143,6 +143,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         jwt_secret,
         http_client: reqwest::Client::builder()
             .user_agent("PustakaTerpaduBot/1.0")
+            .redirect(reqwest::redirect::Policy::none())
             .build()?,
         scrape_jobs: Arc::new(RwLock::new(HashMap::new())),
     });
@@ -156,6 +157,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             require_admin_middleware,
+        ));
+
+    let staff_routes = Router::new()
+        .route("/api/users", get(list_users).post(create_user))
+        .route("/api/loans/:id/return", post(return_loan))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_staff_middleware,
         ));
 
     let lms_routes = Router::new()
@@ -173,7 +182,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/auth/status", get(auth_status))
         .route("/api/auth/setup", post(auth_setup))
         .route("/api/auth/login", post(auth_login))
-        .route("/api/users", get(list_users).post(create_user))
         .route("/api/books/digital", get(list_digital_books))
         .route("/api/books/digital/:id", get(get_digital_book))
         .route(
@@ -181,11 +189,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             get(list_physical_books).post(create_physical_book),
         )
         .route("/api/loans", get(list_loans).post(create_loan))
-        .route("/api/loans/:id/return", post(return_loan))
         .route(
             "/api/reservations",
             get(list_reservations).post(create_reservation),
         )
+        .merge(staff_routes)
         .nest("/api/admin", admin_routes)
         .nest("/api/v1/lms", lms_routes)
         .route("/embed/book/:id", get(embed_book_iframe))
@@ -531,8 +539,15 @@ async fn delete_digital_book(
 
 async fn create_physical_book(
     State(state): State<Arc<AdminAppState>>,
+    headers: HeaderMap,
     Json(payload): Json<CreatePhysicalBookRequest>,
 ) -> Result<(StatusCode, Json<PhysicalBook>), (StatusCode, Json<serde_json::Value>)> {
+    verify_staff_headers(&headers, &state.jwt_secret).map_err(|status| {
+        (
+            status,
+            Json(serde_json::json!({ "error": "Autentikasi staf diperlukan." })),
+        )
+    })?;
     let title = payload.title.trim().to_string();
     let author = payload.author.trim().to_string();
     let isbn = payload.isbn.trim().to_string();
@@ -694,8 +709,10 @@ async fn list_loans(State(state): State<Arc<AdminAppState>>) -> Result<Json<Vec<
 
 async fn create_loan(
     State(state): State<Arc<AdminAppState>>,
+    headers: HeaderMap,
     Json(payload): Json<CreateLoanRequest>,
 ) -> Result<(StatusCode, Json<serde_json::Value>), StatusCode> {
+    verify_staff_headers(&headers, &state.jwt_secret)?;
     let mut tx = state
         .pool
         .begin()
@@ -822,8 +839,10 @@ async fn list_reservations(
 
 async fn create_reservation(
     State(state): State<Arc<AdminAppState>>,
+    headers: HeaderMap,
     Json(payload): Json<CreateReservationRequest>,
 ) -> Result<(StatusCode, Json<serde_json::Value>), StatusCode> {
+    verify_staff_headers(&headers, &state.jwt_secret)?;
     let res_id: Uuid = sqlx::query_scalar(
         "INSERT INTO reservations (user_id, book_physical_id) VALUES ($1, $2) RETURNING id",
     )
@@ -852,7 +871,7 @@ async fn lms_sync_users(
     let mut synced_count = 0usize;
     for user in &payload.users {
         let role = match user.role.as_str() {
-            "admin" | "librarian" | "member" => user.role.as_str(),
+            "librarian" | "member" => user.role.as_str(),
             _ => "member",
         };
         sqlx::query(
@@ -862,7 +881,8 @@ async fn lms_sync_users(
              SET full_name = EXCLUDED.full_name,
                  email = EXCLUDED.email,
                  role = EXCLUDED.role,
-                 updated_at = NOW()",
+                 updated_at = NOW()
+             WHERE users.is_super_admin = FALSE",
         )
         .bind(&user.external_lms_id)
         .bind(&user.full_name)

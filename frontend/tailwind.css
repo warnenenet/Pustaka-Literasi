@@ -7,6 +7,15 @@
   --font-mono: "JetBrains Mono", ui-monospace, monospace;
 }
 
+html,
+body,
+#main {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  overflow-x: hidden;
+}
+
 @layer utilities {
   .wood-shelf-plank {
     background: linear-gradient(
@@ -118,6 +127,11 @@
     transform: rotateY(172deg) translateZ(2px) rotateX(-4deg);
   }
 
+  .paper-turn-spring-back {
+    will-change: transform;
+    transition: transform 250ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
   .page-curl-shadow {
     position: absolute;
     inset: 0;
@@ -146,5 +160,169 @@
 
   .page-curl-shadow-peak {
     opacity: 0.85;
+  }
+
+  .reader-canvas-fit-height {
+    width: 100%;
+    height: auto;
+    max-width: none;
+    object-fit: contain;
+  }
+
+  .reader-canvas-fit-width {
+    width: 100%;
+    height: auto;
+    max-width: none;
+    object-fit: contain;
+  }
+
+  .reader-canvas-zoom {
+    width: var(--reader-zoom-pct, 100%);
+    height: auto;
+    max-width: none;
+    object-fit: contain;
+  }
+
+  @media (min-width: 1024px) {
+    .reader-canvas-fit-height {
+      width: auto;
+      height: auto;
+      max-width: 94vw;
+      max-height: calc(100dvh - 5.25rem);
+    }
+
+    .reader-canvas-fit-height.reader-canvas-embed {
+      max-height: calc(100dvh - 1.5rem);
+    }
+
+    .reader-canvas-fit-width {
+      width: min(92vw, 1180px);
+      height: auto;
+      max-width: none;
+      max-height: none;
+    }
+
+    .reader-canvas-zoom {
+      width: auto;
+      height: calc((100dvh - 5.25rem) * var(--reader-zoom-scale, 1));
+      max-width: none;
+      max-height: none;
+    }
+
+    .reader-canvas-zoom.reader-canvas-embed {
+      height: calc((100dvh - 1.5rem) * var(--reader-zoom-scale, 1));
+    }
+  }
+
+  .reader-stage-arrow {
+    opacity: 0.78;
+    transition: opacity 200ms ease, background-color 150ms ease;
+  }
+
+  .reader-stage-arrow:disabled {
+    opacity: 0.2;
+    cursor: not-allowed;
+  }
+
+  .reader-dock {
+    width: min(96vw, 560px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 0.375rem;
+    transition:
+      width 300ms cubic-bezier(0.22, 1, 0.36, 1),
+      padding 300ms cubic-bezier(0.22, 1, 0.36, 1),
+      background-color 200ms ease;
+  }
+
+  .reader-dock-extra {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 0.25rem;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .reader-stage-arrow {
+      opacity: 0;
+    }
+
+    .reader-stage-root:hover .reader-stage-arrow:not(:disabled),
+    .reader-stage-root:focus-within .reader-stage-arrow:not(:disabled),
+    .reader-stage-arrow:focus-visible:not(:disabled) {
+      opacity: 1;
+    }
+
+    .reader-stage-root:hover .reader-stage-arrow:disabled,
+    .reader-stage-root:focus-within .reader-stage-arrow:disabled {
+      opacity: 0.22;
+    }
+
+    .reader-dock {
+      width: min(92vw, 210px);
+      flex-wrap: nowrap;
+      gap: 0;
+    }
+
+    .reader-dock:hover,
+    .reader-dock:focus-within,
+    .reader-dock.reader-dock-pinned {
+      width: min(94vw, 560px);
+      padding-left: 0.75rem;
+      padding-right: 0.75rem;
+    }
+
+    .reader-dock-extra {
+      max-width: 0;
+      margin-left: 0;
+      opacity: 0;
+      overflow: hidden;
+      flex-wrap: nowrap;
+      pointer-events: none;
+      transition:
+        max-width 300ms cubic-bezier(0.22, 1, 0.36, 1),
+        margin-left 300ms cubic-bezier(0.22, 1, 0.36, 1),
+        opacity 220ms ease;
+    }
+
+    .reader-dock:hover .reader-dock-extra,
+    .reader-dock:focus-within .reader-dock-extra,
+    .reader-dock.reader-dock-pinned .reader-dock-extra {
+      max-width: 420px;
+      margin-left: 0.375rem;
+      opacity: 1;
+      pointer-events: auto;
+    }
+  }
+
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+  .no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+
+  @keyframes skeletonShimmer {
+    0% {
+      background-position: -200% 0;
+    }
+    100% {
+      background-position: 200% 0;
+    }
+  }
+
+  .skeleton-shimmer {
+    background: linear-gradient(
+      90deg,
+      rgba(255, 244, 226, 0.45) 20%,
+      rgba(255, 250, 240, 0.72) 50%,
+      rgba(255, 244, 226, 0.45) 80%
+    );
+    background-size: 200% 100%;
+    animation: skeletonShimmer 1.4s ease-in-out infinite;
   }
 }

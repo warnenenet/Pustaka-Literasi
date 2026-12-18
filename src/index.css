@@ -6,6 +6,16 @@
   --font-mono: "JetBrains Mono", ui-monospace, monospace;
 }
 
+html,
+body,
+#root,
+#main {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  overflow-x: hidden;
+}
+
 @layer utilities {
   .wood-shelf-plank {
     background: linear-gradient(

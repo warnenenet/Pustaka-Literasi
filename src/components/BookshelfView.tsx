@@ -11,7 +11,6 @@ import {
 import {
   IDLE_RANDOM_BOOK_DELAY_MS,
   IDLE_RANDOM_BOOK_OPEN_DURATION_MS,
-  isTouchOrTabletEnvironment,
   pickRandomBookId,
   type DigitalBook,
 } from '../lib/libraryLogic';
@@ -41,6 +40,7 @@ interface BookshelfViewProps {
   onOpenBook: (book: DigitalBook) => void;
   onResetFilters: () => void;
   onOpenStaffPortal?: () => void;
+  onOpenLoans?: () => void;
 }
 
 const GENRES = ['Semua', 'Fiksi', 'Sains', 'Sejarah', 'Teknologi', 'Sastra', 'Arsitektur'];
@@ -50,14 +50,6 @@ const LANGUAGES = [
   { value: 'en', label: 'Inggris (EN)' },
 ];
 const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
-
-function chunkIntoRows<T>(items: T[], size: number): T[][] {
-  const rows: T[][] = [];
-  for (let i = 0; i < items.length; i += size) {
-    rows.push(items.slice(i, i + size));
-  }
-  return rows;
-}
 
 export function BookshelfView({
   books,
@@ -83,14 +75,12 @@ export function BookshelfView({
   onOpenBook,
   onResetFilters,
   onOpenStaffPortal,
+  onOpenLoans,
 }: BookshelfViewProps) {
   const [autoOpenBookId, setAutoOpenBookId] = useState<string | null>(null);
   const [isManualHover, setIsManualHover] = useState(false);
   const lastAutoBookIdRef = useRef<string | null>(null);
 
-  // Auto-Showcase Interval 5 Detik:
-  // Memicu satu buku terbuka secara otomatis setiap 5 detik sekali secara bergantian.
-  // Jika pengguna melakukan hover manual, hentikan sementara timer otomatis ini.
   useEffect(() => {
     if (loading || isReaderOpen || books.length === 0 || isManualHover) {
       if (isManualHover) {
@@ -135,40 +125,41 @@ export function BookshelfView({
     selectedLetter !== '' ||
     Boolean(searchQuery.trim());
 
-  const isDefaultShowcase = page === 1 && !hasActiveFilter;
+  const isDefaultShowcase = page === 1 && !hasActiveFilter && books.length > 1;
   const filterBarVisible = showFilterBar || hasActiveFilter;
 
   const featuredBook = books[0] ?? null;
-  const recommendedRow = books.slice(1, 6);
-  const latestRow = books.slice(6, 11);
-  const shelfRows = chunkIntoRows(books, 5);
+  const recommendedRow = isDefaultShowcase ? books.slice(1, 7) : [];
+  const collectionBooks = isDefaultShowcase && books.length > 7 ? books.slice(7) : books;
 
   return (
     <section
-      className="w-full flex-1 flex flex-col justify-between px-[clamp(1rem,3.5vw,3.75rem)] py-[clamp(0.5rem,1.2vh,1rem)]"
+      className="w-full max-w-none mx-0 px-0 py-0 flex-1 flex flex-col justify-between"
       aria-label="Rak Buku Digital"
     >
-      <div className="w-full space-y-[clamp(0.75rem,1.6vh,1.25rem)]">
+      <div className="w-full max-w-none mx-0 px-0 flex-1 flex flex-col">
         {/* Mobile Search Input (< sm) */}
-        <div className="sm:hidden relative">
-          <Search className="w-3.5 h-3.5 text-stone-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="search"
-            aria-label="Cari buku mobile"
-            placeholder="Cari judul atau penulis..."
-            value={searchQuery}
-            onChange={(e) => onChangeSearch(e.target.value)}
-            className="w-full pl-9 pr-4 py-2.5 text-xs bg-white/95 border border-white/70 rounded-full shadow-xs text-stone-900 placeholder:text-stone-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
-          />
+        <div className="sm:hidden w-full px-2 pt-3 pb-2">
+          <div className="relative w-full">
+            <Search className="w-3.5 h-3.5 text-stone-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="search"
+              aria-label="Cari buku mobile"
+              placeholder="Cari judul atau penulis..."
+              value={searchQuery}
+              onChange={(e) => onChangeSearch(e.target.value)}
+              className="w-full pl-9 pr-4 py-2.5 text-xs bg-white/95 border border-white/70 rounded-full shadow-xs text-stone-900 placeholder:text-stone-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
+            />
+          </div>
         </div>
 
-        {/* Clean Hero Featured Book Spotlight Card (Matches Reference Composition) */}
+        {/* Hero Featured Book Spotlight Card (Full-Bleed) */}
         {featuredBook && !loading && !error && !hasActiveFilter && (
           <div
             data-testid="hero-spotlight-card"
-            className="wood-glass-spotlight w-full rounded-3xl px-[clamp(1.25rem,3vw,2.5rem)] py-[clamp(0.85rem,1.5vh,1.25rem)]"
+            className="wood-glass-spotlight w-full max-w-none mx-0 rounded-none border-y border-white/50 px-3 sm:px-6 py-4 sm:py-5"
           >
-            <div className="grid grid-cols-1 md:grid-cols-[1.5fr_auto] gap-4 md:gap-10 items-center">
+            <div className="w-full grid grid-cols-1 md:grid-cols-[1.5fr_auto] gap-4 md:gap-8 items-center">
               <div className="min-w-0 space-y-1.5">
                 <p className="text-xs font-semibold tracking-wide text-[#2D4A32]">
                   Buku Unggulan
@@ -176,14 +167,14 @@ export function BookshelfView({
                 <h1 className="font-serif text-[clamp(1.35rem,2.4vw,2.1rem)] font-bold text-[#1F1206] leading-tight text-balance">
                   {featuredBook.title}
                 </h1>
-                <p className="text-[clamp(0.9rem,1.2vw,1.05rem)] font-medium text-[#4A2F17]">
+                <p className="text-sm sm:text-base font-medium text-[#4A2F17]">
                   {featuredBook.author}
                 </p>
                 <p className="text-xs sm:text-sm text-[#3A2411]/90 leading-relaxed max-w-2xl line-clamp-2">
                   {featuredBook.synopsis}
                 </p>
 
-                <div className="pt-1.5 flex flex-wrap items-center gap-3 text-xs text-[#3D2814]">
+                <div className="pt-1 flex flex-wrap items-center gap-3 text-xs text-[#3D2814]">
                   <span className="font-medium">{featuredBook.genre}</span>
                   <span aria-hidden="true">·</span>
                   <span className="tabular-nums">{featuredBook.totalPages} halaman</span>
@@ -191,7 +182,7 @@ export function BookshelfView({
                   <span className="font-semibold text-[#1E5631]">Tersedia</span>
                 </div>
 
-                <div className="pt-1.5">
+                <div className="pt-2 flex flex-wrap items-center gap-2.5">
                   <button
                     type="button"
                     onClick={() => onOpenBook(featuredBook)}
@@ -200,10 +191,19 @@ export function BookshelfView({
                     <BookOpen className="w-3.5 h-3.5" />
                     <span>Baca Sekarang</span>
                   </button>
+                  {onOpenLoans && (
+                    <button
+                      type="button"
+                      onClick={onOpenLoans}
+                      className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/90 hover:bg-white text-[#2A1809] border border-white text-xs font-semibold shadow-xs transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <span>Peminjaman & Reservasi</span>
+                    </button>
+                  )}
                 </div>
               </div>
 
-              <div className="flex flex-col items-center justify-center shrink-0 md:pl-10">
+              <div className="flex flex-col items-center justify-center shrink-0 md:pl-6">
                 <BookCard3D
                   book={featuredBook}
                   onSelect={onOpenBook}
@@ -218,11 +218,11 @@ export function BookshelfView({
           </div>
         )}
 
-        {/* Filter Bar — shown cleanly only when user clicks Kategori or searches/filters */}
+        {/* Filter Bar Kategori (Full-Bleed) */}
         {filterBarVisible && (
           <div
             id="katalog-filter-bar"
-            className="rounded-2xl bg-[#FAF2E4]/88 backdrop-blur-md border border-white/65 px-4 py-3 shadow-sm space-y-2.5"
+            className="w-full max-w-none mx-0 rounded-none bg-[#FAF2E4]/92 backdrop-blur-md border-b border-white/65 px-3 sm:px-5 py-3 shadow-sm space-y-2.5"
           >
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div
@@ -348,53 +348,55 @@ export function BookshelfView({
           </div>
         )}
 
-        {/* Wooden Virtual Bookshelves */}
-        <div className="space-y-[clamp(0.85rem,1.8vh,1.4rem)]" data-testid="wooden-bookshelf">
+        {/* Wooden Virtual Bookshelves (Full-Bleed Edge-to-Edge) */}
+        <div
+          className="w-full max-w-none mx-0 px-0 py-4 space-y-6 flex-1"
+          data-testid="wooden-bookshelf"
+        >
           {loading ? (
             <div
-              className="space-y-6"
+              className="w-full space-y-5"
               data-testid="bookshelf-skeleton"
               aria-busy="true"
               aria-label="Memuat rak buku digital"
             >
-              {[0, 1].map((rowIdx) => (
-                <div key={rowIdx} className="space-y-3">
-                  <div className="h-5 w-36 rounded skeleton-shimmer" />
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-[clamp(1rem,2.4vw,2.5rem)] items-end">
-                    {Array.from({ length: 5 }).map((_, colIdx) => (
-                      <div
-                        key={colIdx}
-                        className="w-full max-w-[clamp(124px,11.5vw,166px)] mx-auto aspect-[3/4] rounded-r-md rounded-l-[3px] skeleton-shimmer border border-white/40 p-3 flex flex-col justify-between"
-                      >
-                        <div className="h-3 w-10 rounded bg-white/60" />
-                        <div className="space-y-2">
-                          <div className="h-3.5 w-4/5 rounded bg-white/60" />
-                          <div className="h-2.5 w-3/5 rounded bg-white/50" />
-                        </div>
-                      </div>
-                    ))}
+              <div className="w-full max-w-none px-0 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-0 sm:gap-1 items-end">
+                {Array.from({ length: 6 }).map((_, colIdx) => (
+                  <div
+                    key={colIdx}
+                    className="w-[88%] max-w-[160px] mx-auto aspect-[3/4] rounded-r-md rounded-l-[3px] skeleton-shimmer border border-white/40 p-3 flex flex-col justify-between"
+                  >
+                    <div className="h-3 w-10 rounded bg-white/60" />
+                    <div className="space-y-2">
+                      <div className="h-3.5 w-4/5 rounded bg-white/60" />
+                      <div className="h-2.5 w-3/5 rounded bg-white/50" />
+                    </div>
                   </div>
-                  <div aria-hidden="true" className="wood-shelf-ledge w-full rounded-sm" />
-                </div>
-              ))}
+                ))}
+              </div>
+              <div aria-hidden="true" className="wood-shelf-plank h-4 w-full rounded-none" />
+              <div aria-hidden="true" className="wood-shelf-ledge w-full rounded-none" />
             </div>
           ) : error ? (
-            <div className="wood-glass-spotlight rounded-2xl p-8 text-center">
+            <div className="wood-glass-spotlight w-full rounded-none px-4 py-10 text-center space-y-3">
               <p className="text-sm font-semibold text-rose-900">{error}</p>
               <button
                 type="button"
                 onClick={onResetFilters}
-                className="mt-4 px-4 py-2 text-xs font-semibold bg-[#2A1809] text-amber-50 rounded-lg cursor-pointer"
+                className="px-4 py-2 text-xs font-semibold bg-[#2A1809] text-amber-50 rounded-lg cursor-pointer"
               >
                 Muat Ulang Katalog
               </button>
             </div>
           ) : books.length === 0 ? (
-            <div className="wood-glass-spotlight rounded-2xl p-10 text-center" data-testid="empty-bookshelf-state">
+            <div
+              className="wood-glass-spotlight w-full rounded-none px-4 py-12 text-center space-y-2.5"
+              data-testid="empty-bookshelf-state"
+            >
               <h3 className="font-serif text-lg font-bold text-[#1F1206]">
                 {hasActiveFilter ? 'Tidak ada buku pada filter ini' : 'Rak Perpustakaan Masih Kosong'}
               </h3>
-              <p className="text-xs text-[#4A2F17] mt-1.5 max-w-md mx-auto">
+              <p className="text-xs text-[#4A2F17] max-w-md mx-auto">
                 {hasActiveFilter
                   ? 'Coba pilih kategori lain atau hapus kata kunci untuk melihat koleksi lengkap.'
                   : 'Database bersih tanpa data contoh. Masuk ke Panel Pengelola untuk menambahkan e-book atau mengimpor katalog digital.'}
@@ -403,7 +405,7 @@ export function BookshelfView({
                 <button
                   type="button"
                   onClick={onResetFilters}
-                  className="mt-4 px-4 py-2 text-xs font-semibold bg-[#2A1809] text-amber-50 rounded-lg hover:bg-[#1B0F05] cursor-pointer"
+                  className="mt-2 px-4 py-2 text-xs font-semibold bg-[#2A1809] text-amber-50 rounded-lg hover:bg-[#1B0F05] cursor-pointer"
                 >
                   Tampilkan Semua Buku
                 </button>
@@ -411,67 +413,29 @@ export function BookshelfView({
                 <button
                   type="button"
                   onClick={onOpenStaffPortal}
-                  className="mt-4 px-5 py-2.5 text-xs font-semibold bg-[#2A1809] text-amber-50 rounded-lg hover:bg-[#1B0F05] cursor-pointer shadow-xs"
+                  className="mt-2 px-5 py-2.5 text-xs font-semibold bg-[#2A1809] text-amber-50 rounded-lg hover:bg-[#1B0F05] cursor-pointer shadow-xs"
                 >
                   Buka Panel Pengelola
                 </button>
               ) : null}
             </div>
-          ) : isDefaultShowcase && latestRow.length > 0 ? (
-            <>
-              {/* Section 1: Rekomendasi */}
-              <div id="rak-rekomendasi" className="space-y-2">
-                <h2 className="font-sans text-[clamp(1rem,1.35vw,1.25rem)] font-semibold text-white drop-shadow-[0_1px_3px_rgba(44,22,4,0.6)]">
-                  Rekomendasi
-                </h2>
-
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-[clamp(1rem,2.4vw,2.5rem)] items-end">
-                  {recommendedRow.map((book) => (
-                    <BookCard3D
-                      key={book.id}
-                      book={book}
-                      onSelect={onOpenBook}
-                      isForceOpen={autoOpenBookId === book.id}
-                      onHoverChange={setIsManualHover}
-                    />
-                  ))}
-                </div>
-                <div aria-hidden="true" className="wood-shelf-ledge w-full rounded-sm" />
-              </div>
-
-              {/* Section 2: Koleksi Terbaru */}
-              <div id="rak-koleksi" className="space-y-2">
-                <h2 className="font-sans text-[clamp(1rem,1.35vw,1.25rem)] font-semibold text-white drop-shadow-[0_1px_3px_rgba(44,22,4,0.6)]">
-                  Koleksi Terbaru
-                </h2>
-
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-[clamp(1rem,2.4vw,2.5rem)] items-end">
-                  {latestRow.map((book) => (
-                    <BookCard3D
-                      key={book.id}
-                      book={book}
-                      onSelect={onOpenBook}
-                      isForceOpen={autoOpenBookId === book.id}
-                      onHoverChange={setIsManualHover}
-                    />
-                  ))}
-                </div>
-                <div aria-hidden="true" className="wood-shelf-ledge w-full rounded-sm" />
-              </div>
-            </>
           ) : (
-            <div id="rak-koleksi" className="space-y-6">
-              <div className="flex items-baseline justify-between">
-                <h2 className="font-sans text-[clamp(1.05rem,1.5vw,1.35rem)] font-semibold text-white drop-shadow-[0_1px_3px_rgba(44,22,4,0.6)]">
-                  Koleksi Perpustakaan ({totalBooks})
-                </h2>
-              </div>
-              {shelfRows.map((row, rowIndex) => (
-                <div key={rowIndex} className="space-y-3">
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-[clamp(1rem,2.4vw,2.5rem)] items-end">
-                    {row.map((book) => (
+            <>
+              {recommendedRow.length > 0 && (
+                <section id="rak-rekomendasi" className="w-full max-w-none mx-0 px-0 space-y-2">
+                  <div className="px-3 sm:px-5 flex items-baseline justify-between">
+                    <h2 className="font-sans text-base sm:text-lg font-semibold text-white drop-shadow-[0_1px_3px_rgba(44,22,4,0.6)]">
+                      Rekomendasi
+                    </h2>
+                    <span className="text-xs font-mono text-amber-100/90 tabular-nums">
+                      {recommendedRow.length} pilihan
+                    </span>
+                  </div>
+
+                  <div className="w-full max-w-none mx-0 px-0 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-0 sm:gap-1 items-end pb-2">
+                    {recommendedRow.map((book) => (
                       <BookCard3D
-                        key={book.id}
+                        key={`rec-${book.id}`}
                         book={book}
                         onSelect={onOpenBook}
                         isForceOpen={autoOpenBookId === book.id}
@@ -479,10 +443,38 @@ export function BookshelfView({
                       />
                     ))}
                   </div>
-                  <div aria-hidden="true" className="wood-shelf-ledge w-full rounded-sm" />
+                  <div aria-hidden="true" className="wood-shelf-plank h-4 w-full rounded-none" />
+                  <div aria-hidden="true" className="wood-shelf-ledge w-full rounded-none" />
+                </section>
+              )}
+
+              <section id="rak-koleksi" className="w-full max-w-none mx-0 px-0 space-y-2">
+                <div className="px-3 sm:px-5 flex items-baseline justify-between">
+                  <h2 className="font-sans text-base sm:text-lg font-semibold text-white drop-shadow-[0_1px_3px_rgba(44,22,4,0.6)]">
+                    {isDefaultShowcase
+                      ? 'Koleksi Terbaru'
+                      : `Koleksi Perpustakaan (${totalBooks})`}
+                  </h2>
+                  <span className="text-xs font-mono text-amber-100/90 tabular-nums">
+                    {totalBooks} judul
+                  </span>
                 </div>
-              ))}
-            </div>
+
+                <div className="w-full max-w-none mx-0 px-0 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-0 sm:gap-1 items-end pb-2">
+                  {collectionBooks.map((book) => (
+                    <BookCard3D
+                      key={`col-${book.id}`}
+                      book={book}
+                      onSelect={onOpenBook}
+                      isForceOpen={autoOpenBookId === book.id}
+                      onHoverChange={setIsManualHover}
+                    />
+                  ))}
+                </div>
+                <div aria-hidden="true" className="wood-shelf-plank h-4 w-full rounded-none" />
+                <div aria-hidden="true" className="wood-shelf-ledge w-full rounded-none" />
+              </section>
+            </>
           )}
         </div>
       </div>
@@ -491,7 +483,7 @@ export function BookshelfView({
       {totalPages > 1 && (
         <nav
           aria-label="Navigasi halaman katalog"
-          className="mt-6 pt-3 flex items-center justify-center gap-2"
+          className="w-full px-3 sm:px-5 mt-2 pb-4 flex items-center justify-center gap-2"
         >
           <button
             type="button"

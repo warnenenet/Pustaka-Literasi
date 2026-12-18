@@ -1094,6 +1094,7 @@ export function pickRandomBookId(
 
 export type ParsedAppRoute =
   | { kind: 'home' }
+  | { kind: 'loans' }
   | { kind: 'login' }
   | { kind: 'admin' }
   | { kind: 'librarian' }
@@ -1102,6 +1103,7 @@ export type ParsedAppRoute =
 
 export function parseAppRoute(pathname: string): ParsedAppRoute {
   const clean = pathname.replace(/\/+$/, '') || '/';
+  if (clean === '/loans') return { kind: 'loans' };
   if (clean === '/admin') return { kind: 'admin' };
   if (clean === '/librarian') return { kind: 'librarian' };
   if (clean === '/login') return { kind: 'login' };

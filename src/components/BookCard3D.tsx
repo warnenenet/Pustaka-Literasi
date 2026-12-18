@@ -39,8 +39,8 @@ export function BookCard3D({
 
   const widthClass =
     sizeVariant === 'spotlight'
-      ? 'w-[120px] sm:w-[136px] md:w-[144px]'
-      : 'w-full max-w-[clamp(112px,10.2vw,146px)]';
+      ? 'w-[124px] sm:w-[140px] md:w-[148px]'
+      : 'w-[88%] max-w-[160px]';
 
   return (
     <div

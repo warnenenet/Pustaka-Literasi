@@ -359,12 +359,11 @@ pub async fn auth_login(
     })))
 }
 
-pub async fn require_admin_middleware(
-    State(state): State<Arc<AdminAppState>>,
-    headers: HeaderMap,
-    mut request: Request,
-    next: Next,
-) -> Result<Response, StatusCode> {
+pub fn verify_jwt_with_roles(
+    headers: &HeaderMap,
+    jwt_secret: &str,
+    allowed_roles: &[&str],
+) -> Result<AuthClaims, StatusCode> {
     let auth_header = headers
         .get("authorization")
         .and_then(|v| v.to_str().ok())
@@ -378,16 +377,41 @@ pub async fn require_admin_middleware(
 
     let decoded = decode::<AuthClaims>(
         token,
-        &DecodingKey::from_secret(state.jwt_secret.as_bytes()),
+        &DecodingKey::from_secret(jwt_secret.as_bytes()),
         &Validation::default(),
     )
     .map_err(|_| StatusCode::UNAUTHORIZED)?;
 
-    if decoded.claims.role != "admin" {
+    if !allowed_roles.contains(&decoded.claims.role.as_str()) {
         return Err(StatusCode::FORBIDDEN);
     }
 
-    request.extensions_mut().insert(decoded.claims);
+    Ok(decoded.claims)
+}
+
+pub fn verify_staff_headers(headers: &HeaderMap, jwt_secret: &str) -> Result<AuthClaims, StatusCode> {
+    verify_jwt_with_roles(headers, jwt_secret, &["admin", "librarian"])
+}
+
+pub async fn require_admin_middleware(
+    State(state): State<Arc<AdminAppState>>,
+    headers: HeaderMap,
+    mut request: Request,
+    next: Next,
+) -> Result<Response, StatusCode> {
+    let claims = verify_jwt_with_roles(&headers, &state.jwt_secret, &["admin"])?;
+    request.extensions_mut().insert(claims);
+    Ok(next.run(request).await)
+}
+
+pub async fn require_staff_middleware(
+    State(state): State<Arc<AdminAppState>>,
+    headers: HeaderMap,
+    mut request: Request,
+    next: Next,
+) -> Result<Response, StatusCode> {
+    let claims = verify_staff_headers(&headers, &state.jwt_secret)?;
+    request.extensions_mut().insert(claims);
     Ok(next.run(request).await)
 }
 

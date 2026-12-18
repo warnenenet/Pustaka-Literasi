@@ -800,7 +800,28 @@ async function startServer() {
         return;
       }
 
-      Readable.fromWeb(upstream.body as unknown as import('node:stream/web').ReadableStream).pipe(res);
+      const MAX_PDF_BYTES = 60 * 1024 * 1024;
+      let streamedBytes = 0;
+      const sourceStream = Readable.fromWeb(
+        upstream.body as unknown as import('node:stream/web').ReadableStream,
+      );
+      sourceStream.on('data', (chunk: Buffer) => {
+        streamedBytes += chunk.length;
+        if (streamedBytes > MAX_PDF_BYTES) {
+          sourceStream.destroy(new Error('Ukuran berkas PDF melebihi batas 60 MB.'));
+        }
+      });
+      sourceStream.on('error', () => {
+        if (!res.headersSent) {
+          res.status(413).json({ error: 'Ukuran berkas PDF melebihi batas 60 MB.' });
+        } else {
+          res.destroy();
+        }
+      });
+      res.on('close', () => {
+        if (!sourceStream.destroyed) sourceStream.destroy();
+      });
+      sourceStream.pipe(res);
     } catch {
       if (!res.headersSent) {
         res.status(502).json({ error: 'Gagal mengalirkan berkas PDF eksternal.' });
@@ -882,7 +903,7 @@ async function startServer() {
     res.json(searchPhysicalBooksFuzzy(physicalBooks, q));
   });
 
-  app.get('/api/users', (_req, res) => {
+  app.get('/api/users', requireStaffRoleMiddleware(['admin', 'librarian']), (_req, res) => {
     res.json(users);
   });
 
@@ -1716,7 +1737,7 @@ async function startServer() {
       label: cleanLabel,
       institutionCode: cleanCode,
       keyHash: hashApiKey(rawKey),
-      previewKey: rawKey,
+      previewKey: `${rawKey.slice(0, 11)}••••${rawKey.slice(-4)}`,
       isRevoked: false,
       lastUsedAt: null,
     };
@@ -1775,7 +1796,7 @@ async function startServer() {
     for (const entry of incoming) {
       if (!entry.externalLmsId || !entry.fullName || !entry.email) continue;
       const role =
-        entry.role === 'admin' || entry.role === 'librarian' || entry.role === 'member'
+        entry.role === 'librarian' || entry.role === 'member'
           ? entry.role
           : 'member';
       const existingIdx = users.findIndex((u) => u.externalLmsId === entry.externalLmsId);

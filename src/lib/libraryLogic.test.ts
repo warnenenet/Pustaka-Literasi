@@ -330,8 +330,9 @@ test('pickRandomBookId selects random books without repeating immediately', () =
   assert.notEqual(pickRandomBookId(list, 'a', () => 0), 'a');
 });
 
-test('parseAppRoute resolves unified reader standalone (/read/:id) and embed (/embed/:id) routes', () => {
+test('parseAppRoute resolves unified reader standalone (/read/:id), /loans, and embed (/embed/:id) routes', () => {
   assert.deepEqual(parseAppRoute('/'), { kind: 'home' });
+  assert.deepEqual(parseAppRoute('/loans'), { kind: 'loans' });
   assert.deepEqual(parseAppRoute('/admin'), { kind: 'admin' });
   assert.deepEqual(parseAppRoute('/librarian'), { kind: 'librarian' });
   assert.deepEqual(parseAppRoute('/login'), { kind: 'login' });
@@ -350,6 +351,18 @@ test('parseAppRoute resolves unified reader standalone (/read/:id) and embed (/e
     bookId: 'bk-002',
     isEmbed: true,
   });
+});
+
+test('filterAndSortDigitalBooks renders full 40-book catalog cleanly when perPage is 50', () => {
+  const catalog40: DigitalBook[] = Array.from({ length: 40 }, (_, idx) => ({
+    ...sampleBooks[idx % sampleBooks.length],
+    id: `bk-${idx + 1}`,
+    title: `Buku Koleksi ${String(idx + 1).padStart(2, '0')}`,
+  }));
+  const result = filterAndSortDigitalBooks(catalog40, { perPage: 50, page: 1 });
+  assert.equal(result.total, 40);
+  assert.equal(result.items.length, 40);
+  assert.equal(result.totalPages, 1);
 });
 
 test('computeFluidReaderLayout fits single-page mobile and 2-page desktop spreads within bounds', () => {
